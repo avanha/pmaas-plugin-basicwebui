@@ -14,11 +14,11 @@
 }
 
 .entity-wireless-thermometer .title-row .rssi-data {
-    color: grey;
+    color: gray;
 }
 
 .entity-wireless-thermometer .title-row .battery-data {
-    color: grey;
+    color: gray;
     margin-left: 5px;
 }
 
@@ -75,7 +75,7 @@
 .entity-wireless-thermometer .sensor-data .humidity-and-timestamp .timestamp {
     display: flex;
     flex-flow: row nowrap;
-    color: grey;
+    color: gray;
     /*gap: 5px;*/
 }
 

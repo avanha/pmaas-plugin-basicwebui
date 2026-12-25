@@ -35,6 +35,6 @@
 }
 
 .entity-server-status .unknown {
-    color: grey;
+    color: gray;
     font-style: italic;
 }

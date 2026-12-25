@@ -1,5 +1,5 @@
 .entity-logging-levels .note {
-    color: grey;
+    color: gray;
     max-width: 40em;
 }
 
@@ -18,7 +18,7 @@
 }
 
 .entity-logging-levels tr.inherited td.component {
-    color: grey;
+    color: gray;
 }
 
 .entity-logging-levels td.depth-0 { font-weight: bold; }

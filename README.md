@@ -12,7 +12,7 @@ This implementation obtains a type-specific render for each entity
 and provides the wrapping interface around the entity
 ### Alert indicator
 
-While there are unacknowledged alerts, every page header shows an icon to the left of the time, in the colour of
+While there are unacknowledged alerts, every page header shows an icon to the left of the time, in the color of
 the most severe one (blue `info`, amber `warning`, red `critical`), with the count in its tooltip. It follows the
 `alert.SummaryEvent`s that the alert console plugin (`pmaas-plugin-alertconsole`) broadcasts, so it needs that
 plugin in the assembly: without it there is nothing to show, and nothing else changes. An alert the user has

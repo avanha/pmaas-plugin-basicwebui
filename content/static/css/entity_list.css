@@ -19,12 +19,12 @@ body {
 .title-suffix {
     font-size: small;
     font-weight: normal;
-    color: grey;
+    color: gray;
     word-break: break-all;
 }
 
 .page-header .timestamp {
-    color: grey;
+    color: gray;
 }
 
 /* Shown only while an alert is active, on the left of the time so that the time never moves. Colors match
