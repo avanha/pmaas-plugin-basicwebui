@@ -1,0 +1,13 @@
+.entity-detail {
+    max-width: 60rem;
+    margin: 0 auto;
+    padding: 0.75rem;
+}
+
+.entity-detail .detail-nav {
+    margin-bottom: 0.75rem;
+}
+
+.entity-detail .detail-back {
+    text-decoration: none;
+}

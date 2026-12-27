@@ -1,0 +1,8 @@
+{{define "detail_layout"}}{{template "layout" .}}{{end}}
+
+{{define "content"}}
+<div class="entity-detail">
+    <div class="detail-nav"><a class="detail-back" href="/" onclick="if (history.length > 1) { history.back(); return false; }"><i class="bi bi-arrow-left"></i> Back</a></div>
+    <div class="detail-body">{{RenderItem .Body}}</div>
+</div>
+{{end}}

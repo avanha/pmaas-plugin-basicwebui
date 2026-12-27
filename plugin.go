@@ -1,6 +1,7 @@
 package basicwebui
 
 import (
+	"bytes"
 	"embed"
 	"fmt"
 	"github.com/avanha/pmaas-spi/logging"
@@ -97,6 +98,21 @@ var _ spi.IPMAASRenderPlugin = (*plugin)(nil)
 
 func (p *plugin) ShortName() string {
 	return "basicwebui"
+}
+
+// DetailTemplate is the page of a single entity: the same layout as the list, with the entity's detail renderer for the content.
+//
+// Its name is not "layout": the template engine finds a template's entry point by name and caches it by name, so a second
+// template that was also called "layout" would be served the list's page, or the list would be served this one. The entry point
+// here is its own, which calls the shared layout.
+var DetailTemplate = spi.TemplateInfo{
+	Name: "detail_layout",
+	FuncMap: template.FuncMap{
+		"RenderItem": RenderItem,
+	},
+	Paths:   []string{"templates/layout.htmlt", "templates/entity_detail.htmlt"},
+	Styles:  []string{"bootstrap-icons/bootstrap-icons.css", "css/entity_list.css", "css/nav.css", "css/entity_detail.css"},
+	Scripts: []string{"js/page.js"},
 }
 
 func (p *plugin) Init(container spi.IPMAASContainer) {
@@ -277,6 +293,91 @@ func (p *plugin) RenderList(
 	if err != nil {
 		panic(fmt.Sprintf("Unable to execute list template: %v", err))
 	}
+}
+
+type detailData struct {
+	CurrentTime time.Time
+	Title       string
+	TitleSuffix string
+	Body        *itemValueAndRenderer
+	Styles      []string
+	Scripts     []string
+	Menu        []spi.MenuEntry
+	CurrentPath string
+
+	// Alerts is nil when no alert is active.
+	Alerts *alertSummary
+}
+
+// RenderDetail draws the page of a single entity: the layout of the list pages around the body its type's detail renderer makes.
+// The page is made whole before anything is written, so a renderer that fails gives an error page and not half of a page.
+func (p *plugin) RenderDetail(
+	w http.ResponseWriter, r *http.Request, options spi.RenderDetailOptions, detail spi.EntityDetail) {
+	renderer, found, err := p.state.container.GetEntityDetailRenderer(valueTypeOf(detail.Value))
+
+	if err != nil || !found {
+		p.log.Error("no detail renderer for an entity's page", "id", detail.EntityId, "found", found, "error", err)
+		http.Error(w, "unable to make the page", http.StatusInternalServerError)
+
+		return
+	}
+
+	compiledTemplate, err := p.state.container.GetTemplate(&DetailTemplate)
+
+	if err != nil {
+		p.log.Error("unable to load the detail template", "error", err)
+		http.Error(w, "unable to make the page", http.StatusInternalServerError)
+
+		return
+	}
+
+	ctx := renderContext{}
+	ctx.init(compiledTemplate)
+	ctx.appendStyles(renderer.Styles)
+	ctx.appendScripts(renderer.Scripts)
+
+	title := options.Title
+
+	if title == "" {
+		title = detail.Name
+	}
+
+	data := detailData{
+		CurrentTime: time.Now(),
+		Title:       title,
+		Body:        &itemValueAndRenderer{Value: detail, Renderer: renderer.RenderFunc},
+		Styles:      ctx.styles,
+		Scripts:     ctx.scripts,
+		Menu:        p.state.container.GetMenu(),
+		CurrentPath: r.URL.Path,
+		Alerts:      p.state.alerts.current(),
+	}
+
+	var page bytes.Buffer
+
+	if err := compiledTemplate.Instance.Execute(&page, data); err != nil {
+		p.log.Error("unable to execute the detail template", "id", detail.EntityId, "error", err)
+		http.Error(w, "unable to make the page", http.StatusInternalServerError)
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+	if _, err := w.Write(page.Bytes()); err != nil {
+		p.log.Warn("unable to write the detail page", "id", detail.EntityId, "error", err)
+	}
+}
+
+// valueTypeOf is the type a view value is rendered by: the type of what it points to, as the list renderers' are.
+func valueTypeOf(value any) reflect.Type {
+	valueType := reflect.TypeOf(value)
+
+	if valueType != nil && valueType.Kind() == reflect.Ptr {
+		return valueType.Elem()
+	}
+
+	return valueType
 }
 
 // handleRootStatus is registered via ProvideRootStatusHandler (see Init) as the server's root
