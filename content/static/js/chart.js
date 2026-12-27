@@ -8,7 +8,7 @@
  * and this script draws it with uPlot: a line (or filled) series for each column of the data source's answer it has a
  * description for, on a left and a right axis, with buttons for the range (24 hours, 7 days, 30 days), for the window before and
  * after, and for now. The data comes from the data endpoint (see the entity history spec, 3.7): columnar JSON, UTC epoch seconds,
- * with null for a gap. A window that ends now refreshes itself every minute; one that ends earlier has nothing to refresh.
+ * with null for a gap. A window that ends now refreshes itself (every minute on 24 hours, 5 minutes on 7 days, an hour on 30 days); one that ends earlier has nothing to refresh.
  *
  * The times on the axes are in the time zone the server answered with (the server's own), so that they agree with the days it
  * grouped by, and in the browser's when the server named none.
@@ -34,14 +34,17 @@
     var HOUR = 60 * 60 * 1000;
     var DAY = 24 * HOUR;
 
-    /** The ranges the buttons offer, in order. */
-    var RANGES = [
-        {key: "24h", label: "24 hours", ms: DAY},
-        {key: "7d", label: "7 days", ms: 7 * DAY},
-        {key: "30d", label: "30 days", ms: 30 * DAY}
-    ];
+    var MINUTE = 60 * 1000;
 
-    var REFRESH_MS = 60 * 1000;
+    /**
+     * The ranges the buttons offer, in order, and how often a window that ends now of each is refreshed: a point on a longer range
+     * is a longer span of time, so it changes more slowly.
+     */
+    var RANGES = [
+        {key: "24h", label: "24 hours", ms: DAY, refreshMs: MINUTE},
+        {key: "7d", label: "7 days", ms: 7 * DAY, refreshMs: 5 * MINUTE},
+        {key: "30d", label: "30 days", ms: 30 * DAY, refreshMs: HOUR}
+    ];
     var MIN_POINTS = 100;
     var MAX_POINTS = 1000;
     var PLOT_HEIGHT = 260;
@@ -254,7 +257,7 @@
         });
     };
 
-    /** A window that ends now is refreshed every minute; one that ended earlier has nothing new in it. */
+    /** A window that ends now is refreshed at the interval of its range; one that ended earlier has nothing new in it. */
     Chart.prototype.scheduleRefresh = function () {
         var self = this;
 
@@ -271,7 +274,7 @@
             } else {
                 self.load(true);
             }
-        }, REFRESH_MS);
+        }, this.window.range.refreshMs);
     };
 
     Chart.prototype.selectRange = function (key) {
@@ -736,7 +739,6 @@
     var exported = {
         UPLOT: UPLOT,
         RANGES: RANGES,
-        REFRESH_MS: REFRESH_MS,
         RangeWindow: RangeWindow,
         Chart: Chart,
         DomView: DomView,

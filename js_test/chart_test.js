@@ -9,6 +9,7 @@ function test(name, fn) { tests.push([name, fn]); }
 
 var HOUR = 3600 * 1000;
 var DAY = 24 * HOUR;
+var MINUTE = 60 * 1000;
 var T0 = Date.UTC(2026, 11, 27, 12, 0, 0);
 
 function fakeClock() {
@@ -239,14 +240,38 @@ test("a window that ends now refreshes every minute, quietly", function () {
     var f = chartFixture();
     f.chart.start();
     f.respond(0, null, answer());
-    f.c.advance(chart.REFRESH_MS - 1);
+    f.c.advance(MINUTE - 1);
     assert.strictEqual(f.requests.length, 1);
     f.c.advance(1);
     assert.strictEqual(f.requests.length, 2);
-    assert.ok(f.requests[1].url.indexOf("to=" + (T0 + chart.REFRESH_MS) / 1000) > 0, "the window has moved on with the clock");
+    assert.ok(f.requests[1].url.indexOf("to=" + (T0 + MINUTE) / 1000) > 0, "the window has moved on with the clock");
     assert.strictEqual(f.calls.filter(function (x) { return x[0] === "busy" && x[1] === true; }).length, 1, "a refresh does not blank the chart");
     f.respond(1, null, answer());
-    f.c.advance(chart.REFRESH_MS);
+    f.c.advance(MINUTE);
+    assert.strictEqual(f.requests.length, 3);
+});
+
+test("the refresh interval follows the range: a minute, 5 minutes, an hour", function () {
+    [["24h", MINUTE], ["7d", 5 * MINUTE], ["30d", 60 * MINUTE]].forEach(function (c) {
+        var f = chartFixture({range: c[0]});
+        f.chart.start();
+        f.respond(0, null, answer());
+        f.c.advance(c[1] - 1);
+        assert.strictEqual(f.requests.length, 1, c[0]);
+        f.c.advance(1);
+        assert.strictEqual(f.requests.length, 2, c[0]);
+    });
+});
+
+test("choosing a longer range changes the interval from then on", function () {
+    var f = chartFixture();
+    f.chart.start();
+    f.respond(0, null, answer());
+    f.chart.selectRange("7d");
+    f.respond(1, null, answer());
+    f.c.advance(5 * MINUTE - 1);
+    assert.strictEqual(f.requests.length, 2);
+    f.c.advance(1);
     assert.strictEqual(f.requests.length, 3);
 });
 
@@ -256,7 +281,7 @@ test("a window that ended earlier does not refresh", function () {
     f.respond(0, null, answer());
     f.chart.previous();
     f.respond(1, null, answer());
-    f.c.advance(10 * chart.REFRESH_MS);
+    f.c.advance(10 * MINUTE);
     assert.strictEqual(f.requests.length, 2);
     assert.ok(f.lastControls.canNext && f.lastControls.canNow);
     assert.strictEqual(f.requests[1].url.indexOf("to=" + (T0 - DAY) / 1000) > 0, true);
@@ -267,10 +292,10 @@ test("a hidden page does not refresh, and does when it is shown again", function
     f.chart.start();
     f.respond(0, null, answer());
     f.hidden = true;
-    f.c.advance(3 * chart.REFRESH_MS);
+    f.c.advance(3 * MINUTE);
     assert.strictEqual(f.requests.length, 1);
     f.hidden = false;
-    f.c.advance(chart.REFRESH_MS);
+    f.c.advance(MINUTE);
     assert.strictEqual(f.requests.length, 2);
 });
 
@@ -283,7 +308,7 @@ test("going to now follows the clock again and refreshes", function () {
     f.chart.goToNow();
     f.respond(2, null, answer());
     assert.ok(!f.lastControls.canNext);
-    f.c.advance(chart.REFRESH_MS);
+    f.c.advance(MINUTE);
     assert.strictEqual(f.requests.length, 4);
 });
 
@@ -302,7 +327,7 @@ test("a stopped chart ignores answers and does not refresh", function () {
     f.chart.stop();
     f.respond(0, null, answer());
     assert.ok(f.kinds().indexOf("data") < 0);
-    f.c.advance(5 * chart.REFRESH_MS);
+    f.c.advance(5 * MINUTE);
     assert.strictEqual(f.requests.length, 1);
 });
 
