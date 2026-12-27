@@ -110,9 +110,10 @@ var DetailTemplate = spi.TemplateInfo{
 	FuncMap: template.FuncMap{
 		"RenderItem": RenderItem,
 	},
-	Paths:   []string{"templates/layout.htmlt", "templates/entity_detail.htmlt"},
-	Styles:  []string{"bootstrap-icons/bootstrap-icons.css", "css/entity_list.css", "css/nav.css", "css/entity_detail.css", "css/chart.css"},
-	Scripts: []string{"js/page.js", "js/chart.js"},
+	Paths:  []string{"templates/layout.htmlt", "templates/entity_detail.htmlt"},
+	Styles: []string{"bootstrap-icons/bootstrap-icons.css", "css/entity_list.css", "css/nav.css", "uplot/uPlot.min.css", "css/entity_detail.css", "css/chart.css"},
+	// uPlot comes before the script that uses it.
+	Scripts: []string{"js/page.js", "uplot/uPlot.iife.min.js", "js/chart.js"},
 }
 
 func (p *plugin) Init(container spi.IPMAASContainer) {

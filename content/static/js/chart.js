@@ -17,23 +17,14 @@
  * The times on the axes are in the time zone the server answered with (the server's own), so that they agree with the days it
  * grouped by, and in the browser's when the server named none.
  *
- * uPlot is loaded from a public CDN, at a pinned version that the browser checks against a hash (see UPLOT). If it cannot be
- * loaded, or does not run (it is written for newer browsers than this file is), the chart says so and offers the data as JSON.
- * Moving it to this plugin's own files is a change of the two addresses in UPLOT.
+ * uPlot is this plugin's own file (static/uplot, see SOURCE there), which the page loads before this script. If a browser cannot run
+ * it (it is written for newer browsers than this file is), the chart says so.
  *
  * Like page.js this is plain ES5, for the older browsers that are still on a wall somewhere, and the logic is in objects that
  * are given everything they use from outside, so that it can be tested with fakes: see js_test/chart_test.js.
  */
 (function (global) {
     "use strict";
-
-    var UPLOT = {
-        version: "1.6.32",
-        js: "https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js",
-        jsIntegrity: "sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c",
-        css: "https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css",
-        cssIntegrity: "sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE"
-    };
 
     var HOUR = 60 * 60 * 1000;
     var DAY = 24 * HOUR;
@@ -460,45 +451,9 @@
         return formatTime(fromMs, timeZone, intl, withYear) + " \u2013 " + formatTime(toMs, timeZone, intl, withYear);
     }
 
-    /** Loads uPlot's stylesheet and script, and says whether it could be used: done(null) or done(reason). */
-    function loadUPlot(env, done) {
-        var document = env.document;
-
-        if (typeof env.global.uPlot === "function") {
-            done(null);
-
-            return;
-        }
-
-        var link = document.createElement("link");
-
-        link.rel = "stylesheet";
-        link.href = UPLOT.css;
-        link.integrity = UPLOT.cssIntegrity;
-        link.crossOrigin = "anonymous";
-        document.head.appendChild(link);
-
-        var script = document.createElement("script");
-        var finished = false;
-
-        function finish(reason) {
-            if (!finished) {
-                finished = true;
-                done(reason);
-            }
-        }
-
-        script.src = UPLOT.js;
-        script.integrity = UPLOT.jsIntegrity;
-        script.crossOrigin = "anonymous";
-        script.onload = function () {
-            // A script that a browser cannot parse still "loads".
-            finish(typeof env.global.uPlot === "function" ? null : "The chart library does not run in this browser.");
-        };
-        script.onerror = function () {
-            finish("The chart library could not be loaded.");
-        };
-        document.head.appendChild(script);
+    /** Why uPlot cannot be used, or null if it can: the page loads its script first, and a browser that cannot run it leaves it out. */
+    function libraryProblem(global) {
+        return typeof global.uPlot === "function" ? null : "The chart library does not run in this browser.";
     }
 
     /** The text of a series in the tooltip: its name, and its value at the cursor with its unit. */
@@ -843,10 +798,19 @@
             }
         };
 
-        this.plot = new this.env.global.uPlot(
-            plotOptions(this.env.global.uPlot, model, this.width(), window, hooks, this.holder), model.data, this.surface);
+        try {
+            this.plot = new this.env.global.uPlot(
+                plotOptions(this.env.global.uPlot, model, this.width(), window, hooks, this.holder), model.data, this.surface);
+            this.plot.over.appendChild(this.tooltip);
+        } catch (error) {
+            // An old browser can load the library and still fail to draw with it.
+            this.destroyPlot();
+            this.showError("The chart could not be drawn in this browser" + (error && error.message ? " (" + error.message + ")" : "") + ".");
+
+            return;
+        }
+
         this.shape = shape;
-        this.plot.over.appendChild(this.tooltip);
     };
 
     /** The tooltip follows the cursor and says the time and the value of each series at it. */
@@ -930,52 +894,52 @@
         }
 
         var charts = [];
+        var reason = libraryProblem(env.global);
 
-        loadUPlot(env, function (reason) {
-            for (var i = 0; i < elements.length; i++) {
-                var config = readConfig(elements[i]);
+        for (var i = 0; i < elements.length; i++) {
+            var config = readConfig(elements[i]);
 
-                if (config === null) {
-                    continue;
-                }
-
-                var view = new DomView(env, elements[i], config);
-
-                if (reason !== null) {
-                    view.showError(reason + " The data is available as JSON.");
-                    continue;
-                }
-
-                var chart = new Chart({
-                    now: env.now,
-                    setTimer: env.setTimer,
-                    clearTimer: env.clearTimer,
-                    request: env.request,
-                    isHidden: env.isHidden,
-                    width: function () {
-                        return view.width();
-                    },
-                    view: view,
-                    config: config
-                });
-
-                view.chart = chart;
-                charts.push(chart);
-                chart.start();
+            if (config === null) {
+                continue;
             }
 
+            var view = new DomView(env, elements[i], config);
+
+            if (reason !== null) {
+                view.showError(reason);
+                continue;
+            }
+
+            var chart = new Chart({
+                now: env.now,
+                setTimer: env.setTimer,
+                clearTimer: env.clearTimer,
+                request: env.request,
+                isHidden: env.isHidden,
+                width: function () {
+                    return view.width();
+                },
+                view: view,
+                config: config
+            });
+
+            view.chart = chart;
+            charts.push(chart);
+            chart.start();
+        }
+
+        if (charts.length) {
             env.onResize(function () {
                 charts.forEach(function (chart) {
                     chart.env.view.resize();
                 });
             });
-        });
+        }
 
         return charts;
     }
 
     var exported = {
-        UPLOT: UPLOT,
         RANGES: RANGES,
         RangeWindow: RangeWindow,
         Chart: Chart,
@@ -996,7 +960,7 @@
         UNIT_KEY: UNIT_KEY,
         formatTime: formatTime,
         formatWindow: formatWindow,
-        loadUPlot: loadUPlot,
+        libraryProblem: libraryProblem,
         readConfig: readConfig,
         describeSeries: describeSeries,
         start: start

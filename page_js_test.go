@@ -2,6 +2,7 @@ package basicwebui
 
 import (
 	"github.com/avanha/pmaas-spi"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -114,7 +115,7 @@ func TestMasonryScriptPath_IsAbsoluteSoItIsNotAskedOfThePageThatHasIt(t *testing
 }
 
 func TestDetailPage_HasTheChartScriptAndStylesAndDoesNotReload(t *testing.T) {
-	for _, name := range []string{"js/chart.js", "css/chart.css"} {
+	for _, name := range []string{"js/chart.js", "css/chart.css", "uplot/uPlot.iife.min.js", "uplot/uPlot.min.css", "uplot/LICENSE", "uplot/SOURCE"} {
 		if _, err := contentFS.ReadFile("content/static/" + name); err != nil {
 			t.Fatal(err)
 		}
@@ -128,5 +129,33 @@ func TestDetailPage_HasTheChartScriptAndStylesAndDoesNotReload(t *testing.T) {
 	template, err := contentFS.ReadFile("content/templates/entity_detail.htmlt")
 	if err != nil || !strings.Contains(string(template), "data-no-reload") {
 		t.Errorf("the detail page must opt out of the idle reload: %v", err)
+	}
+}
+
+func TestDetailPage_LoadsUPlotFromItsOwnFilesBeforeTheChartScript(t *testing.T) {
+	scripts := DetailTemplate.Scripts
+	uplot, chart := -1, -1
+
+	for i, script := range scripts {
+		switch script {
+		case "uplot/uPlot.iife.min.js":
+			uplot = i
+		case "js/chart.js":
+			chart = i
+		}
+	}
+
+	if uplot < 0 || chart < 0 || uplot > chart {
+		t.Errorf("uPlot is loaded first: %v", scripts)
+	}
+
+	if !strings.Contains(strings.Join(DetailTemplate.Styles, " "), "uplot/uPlot.min.css") {
+		t.Errorf("uPlot's styles: %v", DetailTemplate.Styles)
+	}
+
+	source, err := os.ReadFile("content/static/js/chart.js")
+
+	if err != nil || strings.Contains(string(source), "cdn.") || strings.Contains(string(source), "https://") {
+		t.Errorf("the chart script loads nothing from elsewhere: %v", err)
 	}
 }

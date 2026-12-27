@@ -1,0 +1,5 @@
+uPlot 1.6.32 (MIT, see LICENSE), https://github.com/leeoniya/uPlot
+Files as published to npm (https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/), unmodified:
+  uPlot.iife.min.js  sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c
+  uPlot.min.css      sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE
+To upgrade: replace the two files and this record, and check the chart on an old browser.

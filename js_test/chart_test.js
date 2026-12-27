@@ -358,55 +358,36 @@ test("a zone the browser does not know, or none, is the browser's own", function
     assert.strictEqual(chart.formatTime(T0, "America/Denver", null, false), expected);
 });
 
-// --- loading uPlot ---
+// --- the library ---
 
-function fakeDocument() {
-    var d = {head: {children: [], appendChild: function (e) { d.head.children.push(e); }}};
-    d.createElement = function (tag) { return {tag: tag}; };
-    return d;
-}
-
-test("uPlot that is already there is used without loading", function () {
-    var d = fakeDocument();
-    var result = "unset";
-    chart.loadUPlot({document: d, global: {uPlot: function () {}}}, function (r) { result = r; });
-    assert.strictEqual(result, null);
-    assert.strictEqual(d.head.children.length, 0);
+test("uPlot is usable when the page's script defined it, and a reason is given when it did not", function () {
+    assert.strictEqual(chart.libraryProblem({uPlot: function () {}}), null);
+    assert.ok(/does not run/.test(chart.libraryProblem({})));
+    assert.ok(/does not run/.test(chart.libraryProblem({uPlot: {}})));
 });
 
-test("uPlot is loaded from the pinned address, with its hashes, and used once the script has run", function () {
-    var d = fakeDocument();
-    var g = {};
-    var results = [];
-    chart.loadUPlot({document: d, global: g}, function (r) { results.push(r); });
-    var link = d.head.children[0];
-    var script = d.head.children[1];
-    assert.strictEqual(link.href, chart.UPLOT.css);
-    assert.strictEqual(link.integrity, chart.UPLOT.cssIntegrity);
-    assert.strictEqual(script.src, chart.UPLOT.js);
-    assert.strictEqual(script.integrity, chart.UPLOT.jsIntegrity);
-    assert.strictEqual(script.crossOrigin, "anonymous");
-    assert.ok(/uplot@1\.6\.32\//.test(chart.UPLOT.js) && /^sha384-/.test(chart.UPLOT.jsIntegrity), "pinned and checked");
-    g.uPlot = function () {};
-    script.onload();
-    script.onload();
-    assert.deepStrictEqual(results, [null], "done is called once");
+test("start says why when the library is missing, and does not ask for data", function () {
+    var root = fakeElement("div");
+    root.getAttribute = function (n) { return {"data-url": "/x", "data-series": JSON.stringify(SERIES)}[n] || null; };
+    var requests = 0;
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
+        querySelectorAll: function () { return [root]; }};
+    var charts = chart.start({document: doc, global: {}, intl: null, storage: null, now: function () { return T0; },
+        request: function () { requests++; }, onResize: function () { assert.fail("nothing to resize"); }});
+    assert.strictEqual(charts.length, 0);
+    assert.strictEqual(requests, 0);
+    var message = root.children.filter(function (c) { return /chart-message/.test(c.className); })[0];
+    assert.ok(/does not run in this browser/.test(message.textContent), message.textContent);
+    assert.ok(!/JSON/.test(message.textContent), "no link to data that nobody can read");
 });
 
-test("a script that loads but does not run, or does not load, is a reason", function () {
-    var d = fakeDocument();
-    var results = [];
-    chart.loadUPlot({document: d, global: {}}, function (r) { results.push(r); });
-    d.head.children[1].onload();
-    assert.ok(/does not run/.test(results[0]));
-
-    d = fakeDocument();
-    results = [];
-    chart.loadUPlot({document: d, global: {}}, function (r) { results.push(r); });
-    d.head.children[1].onerror();
-    d.head.children[1].onload();
-    assert.strictEqual(results.length, 1);
-    assert.ok(/could not be loaded/.test(results[0]));
+test("a library that is there but fails to draw is said, with what it said, and the chart goes on", function () {
+    var f = viewFixture(memoryStorage());
+    f.view.env.global.uPlot = function () { throw new TypeError("undefined is not a function"); };
+    f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
+    assert.ok(/could not be drawn in this browser \(undefined is not a function\)/.test(f.view.message.textContent), f.view.message.textContent);
+    assert.strictEqual(f.view.plot, null);
+    assert.strictEqual(f.view.surface.style.display, "none");
 });
 
 // --- the page's description of a chart ---
