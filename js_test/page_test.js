@@ -295,6 +295,25 @@ test("listenerOptions falls back to capture where options aren't understood", fu
     assert.deepStrictEqual(page.listenerOptions(modern), {passive: true, capture: true});
 });
 
+function startPage(noReload) {
+    var c = fakeClock();
+    var reloads = 0;
+    var doc = {
+        querySelector: function (selector) { return selector === "[data-no-reload]" && noReload ? {} : null; },
+        addEventListener: function () {},
+        removeEventListener: function () {}
+    };
+    page.start({document: doc, now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer,
+        reload: function () { reloads++; }, storage: null, createSound: function () { throw new Error("no audio"); }});
+    c.advance(5 * 60 * 1000);
+    return reloads;
+}
+
+test("a page reloads itself, unless it marks itself data-no-reload", function () {
+    assert.strictEqual(startPage(false), 1);
+    assert.strictEqual(startPage(true), 0);
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/page.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");

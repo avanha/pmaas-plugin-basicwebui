@@ -21,6 +21,19 @@ func TestPageScript(t *testing.T) {
 	}
 }
 
+// The chart script (the range window, refreshing, what is plotted) is tested in node as well.
+func TestChartScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node isn't installed")
+	}
+
+	out, err := exec.Command(node, "js_test/chart_test.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 // The masonry script's placing is tested in node as well.
 func TestMasonryScript(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -97,5 +110,23 @@ func TestMasonryScriptPath_IsAbsoluteSoItIsNotAskedOfThePageThatHasIt(t *testing
 
 	if !strings.HasPrefix(got, "/") || got != "/plugins-assets/basicwebui/js/masonry.js" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestDetailPage_HasTheChartScriptAndStylesAndDoesNotReload(t *testing.T) {
+	for _, name := range []string{"js/chart.js", "css/chart.css"} {
+		if _, err := contentFS.ReadFile("content/static/" + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !strings.Contains(strings.Join(DetailTemplate.Scripts, " "), "js/chart.js") ||
+		!strings.Contains(strings.Join(DetailTemplate.Styles, " "), "css/chart.css") {
+		t.Errorf("the detail page is not sent the chart's script and styles: %v %v", DetailTemplate.Scripts, DetailTemplate.Styles)
+	}
+
+	template, err := contentFS.ReadFile("content/templates/entity_detail.htmlt")
+	if err != nil || !strings.Contains(string(template), "data-no-reload") {
+		t.Errorf("the detail page must opt out of the idle reload: %v", err)
 	}
 }

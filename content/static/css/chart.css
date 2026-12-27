@@ -1,0 +1,73 @@
+/* The charts on the page of an entity (see js/chart.js). uPlot's own stylesheet comes with uPlot. */
+
+.pmaas-chart {
+    margin-top: 1rem;
+    position: relative;
+}
+
+.pmaas-chart .chart-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-bottom: 0.4rem;
+}
+
+.pmaas-chart .chart-button {
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.25rem 0.6rem;
+    border: 1px solid #b8b8b8;
+    border-radius: 0.3rem;
+    background: #fff;
+    color: inherit;
+    cursor: pointer;
+}
+
+.pmaas-chart .chart-button.active {
+    background: #e8eef7;
+    border-color: #5b7db1;
+    font-weight: bold;
+}
+
+.pmaas-chart .chart-button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.pmaas-chart .chart-window {
+    color: #666;
+    font-size: 0.8rem;
+    margin-bottom: 0.25rem;
+}
+
+.pmaas-chart .chart-message {
+    display: none;
+    padding: 1.5rem 0.5rem;
+    color: #666;
+}
+
+.pmaas-chart .chart-message.chart-error {
+    color: #a33;
+}
+
+.pmaas-chart .chart-surface {
+    width: 100%;
+}
+
+.pmaas-chart.chart-busy .chart-surface {
+    opacity: 0.55;
+}
+
+.pmaas-chart .chart-tooltip {
+    position: absolute;
+    z-index: 10;
+    pointer-events: none;
+    white-space: pre;
+    font-size: 0.8rem;
+    line-height: 1.35;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid #b8b8b8;
+    border-radius: 0.3rem;
+    background: #fffffff0;
+    box-shadow: 0 1px 4px #0003;
+}

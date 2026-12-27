@@ -5,6 +5,9 @@
  *   finger is on the menu or scrolling the page throws away what they were doing. It waits until nothing has touched the
  *   page for 10 seconds.
  *
+ * - A page that marks itself with data-no-reload (the page of an entity, whose charts refresh themselves and which someone may
+ *   have scrolled back in time) does not reload at all.
+ *
  * - While there is a critical alert nobody has acknowledged (the header's alert indicator is red), it plays a soft chime
  *   when the page loads, at most about once a minute, and shows a speaker button next to the indicator that silences it.
  *   Silencing is for this browser, and is kept with the browser's own storage, so it survives closing the browser and
@@ -519,7 +522,11 @@
             }, options);
         });
 
-        refresh.start();
+        // A page whose content looks after its own refresh is left as it is.
+        if (document.querySelector("[data-no-reload]") === null) {
+            refresh.start();
+        }
+
         chime.start();
 
         return {refresh: refresh, chime: chime};
