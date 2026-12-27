@@ -554,7 +554,7 @@
                         splits: function (u, axisIdx, scaleMin, scaleMax) {
                             return tickSplits(scaleMin, scaleMax, TICK_INTERVALS);
                         },
-                        size: 56,
+                        size: 64,
                         values: function (u, values) {
                             return values.map(function (v) {
                                 return v === null ? "" : tidy(v) + unit;
