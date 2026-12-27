@@ -563,7 +563,7 @@ test("a scale with no values takes uPlot's own range", function () {
     assert.deepStrictEqual(o.scales.temperature.range(null, 3, 4), [3, 4]);
 });
 
-test("only a chart with a convertible series has a unit button", function () {
+test("only a chart with a convertible series has unit links", function () {
     assert.ok(chart.hasConvertible(CONVERT_SERIES));
     assert.ok(!chart.hasConvertible(SERIES));
 });
@@ -574,7 +574,8 @@ function fakeElement(tag) {
     e.appendChild = function (c) { e.children.push(c); return c; };
     e.addEventListener = function (name, fn) { e.listeners[name] = fn; };
     e.setAttribute = function (n, v) { e.attributes[n] = v; };
-    e.click = function () { e.listeners.click(); };
+    e.removeAttribute = function (n) { delete e.attributes[n]; };
+    e.click = function () { var prevented = false; e.listeners.click({preventDefault: function () { prevented = true; }}); return prevented; };
     e.clientWidth = 640;
     return e;
 }
@@ -609,20 +610,20 @@ test("temperatures are shown in Celsius until the browser chooses otherwise", fu
     var f = viewFixture(memoryStorage());
     f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
     assert.deepStrictEqual(f.plots[0].data[1], [20, null, 21]);
-    assert.strictEqual(f.view.unitButton.textContent, "\u00b0C");
+    assert.ok(!f.view.unitLinks.C.available && f.view.unitLinks.F.available, "Celsius is shown, and Fahrenheit is the link");
 });
 
-test("the button switches the unit, redraws the data that is shown, and keeps the choice", function () {
+test("the links switch the unit, redraws the data that is shown, and keeps the choice", function () {
     var storage = memoryStorage();
     var f = viewFixture(storage);
     f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
-    f.view.unitButton.click();
-    assert.strictEqual(f.view.unitButton.textContent, "\u00b0F");
+    f.view.unitLinks.F.click();
+    assert.ok(f.view.unitLinks.C.available && !f.view.unitLinks.F.available);
     assert.strictEqual(storage.data[chart.UNIT_KEY], "F");
     // The unit is part of the plot's shape, so the plot is built again, with the Fahrenheit data.
     assert.strictEqual(f.plots.length, 2);
     assert.deepStrictEqual(f.plots[1].data[1], [68, null, 69.8]);
-    f.view.unitButton.click();
+    f.view.unitLinks.C.click();
     assert.deepStrictEqual(f.plots[2].data[1], [20, null, 21]);
     assert.strictEqual(storage.data[chart.UNIT_KEY], "C");
 });
@@ -636,8 +637,8 @@ test("a browser that chose Fahrenheit gets it, and storage that throws is not a 
     var g = viewFixture(broken);
     g.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
     assert.deepStrictEqual(g.plots[0].data[1], [20, null, 21], "Celsius when it cannot be read");
-    g.view.unitButton.click();
-    assert.deepStrictEqual(g.plots[1].data[1], [68, null, 69.8], "and the button works when it cannot be kept");
+    g.view.unitLinks.F.click();
+    assert.deepStrictEqual(g.plots[1].data[1], [68, null, 69.8], "and the link works when it cannot be kept");
 });
 
 test("new data in the same unit updates the plot, and its ranges follow the new data", function () {
@@ -653,11 +654,64 @@ test("new data in the same unit updates the plot, and its ranges follow the new 
     assert.ok(after[0] <= 30 && after[1] >= 32);
 });
 
-test("a chart with nothing to convert has no unit button", function () {
+test("a chart with nothing to convert has no unit links", function () {
     var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
     var view = new chart.DomView({document: doc, global: {}, intl: null, now: function () { return T0; }, storage: null},
         fakeElement("div"), {url: "/x", defaultRange: "24h", series: SERIES});
-    assert.strictEqual(view.unitButton, undefined);
+    assert.strictEqual(view.unitLinks, undefined);
+});
+
+// --- links ---
+
+function controlsFor(f, overrides) {
+    var c = {ranges: [{key: "24h", active: true}, {key: "7d", active: false}, {key: "30d", active: false}],
+        canNext: false, canNow: false, from: T0 - DAY, to: T0, timeZone: null};
+    for (var k in overrides) { c[k] = overrides[k]; }
+    f.view.setControls(c);
+}
+
+test("the toolbar is plain links, not buttons", function () {
+    var f = viewFixture(memoryStorage());
+    var tags = f.view.toolbar.children.map(function (c) { return c.tag; });
+    assert.ok(tags.length >= 8 && tags.every(function (t) { return t === "a"; }), tags.join());
+});
+
+test("a link that is available has an address and does its thing, and the press does not follow the address", function () {
+    var f = viewFixture(memoryStorage());
+    var calls = [];
+    f.view.chart = {previous: function () { calls.push("previous"); }, selectRange: function (k) { calls.push(k); }};
+    controlsFor(f, {});
+    assert.strictEqual(f.view.previousLink.attributes.href, "#");
+    assert.strictEqual(f.view.previousLink.click(), true, "the browser is told not to follow it");
+    f.view.rangeLinks["7d"].click();
+    assert.deepStrictEqual(calls, ["previous", "7d"]);
+});
+
+test("what is not available keeps its text, loses its link and does nothing when pressed", function () {
+    var f = viewFixture(memoryStorage());
+    var calls = [];
+    f.view.chart = {next: function () { calls.push("next"); }, goToNow: function () { calls.push("now"); },
+        selectRange: function (k) { calls.push(k); }};
+    controlsFor(f, {});
+    // Viewing current data: there is no next, now is where it is, and the range that is shown is text.
+    [f.view.nextLink, f.view.nowLink, f.view.rangeLinks["24h"]].forEach(function (link) {
+        assert.strictEqual(link.attributes.href, undefined);
+        assert.strictEqual(link.attributes["aria-disabled"], "true");
+        assert.ok(/unavailable/.test(link.className));
+        link.click();
+    });
+    assert.deepStrictEqual(calls, []);
+    assert.strictEqual(f.view.nextLink.children[0].text, "Next \u203a", "the text stays");
+    assert.strictEqual(f.view.rangeLinks["7d"].attributes.href, "#");
+});
+
+test("going back makes next and now links, and a longer range makes the shorter one a link", function () {
+    var f = viewFixture(memoryStorage());
+    controlsFor(f, {canNext: true, canNow: true, ranges: [{key: "24h", active: false}, {key: "7d", active: true}, {key: "30d", active: false}]});
+    assert.strictEqual(f.view.nextLink.attributes.href, "#");
+    assert.strictEqual(f.view.nowLink.attributes.href, "#");
+    assert.strictEqual(f.view.rangeLinks["24h"].attributes.href, "#");
+    assert.strictEqual(f.view.rangeLinks["7d"].attributes.href, undefined);
 });
 
 test("the script is plain ES5", function () {

@@ -6,7 +6,7 @@
  *                      {"name":"humidity","label":"Humidity","color":"#2e86de","axis":"right"}]'></div>
  *
  * and this script draws it with uPlot: a line (or filled) series for each column of the data source's answer it has a
- * description for, on a left and a right axis, with buttons for the range (24 hours, 7 days, 30 days), for the window before and
+ * description for, on a left and a right axis, with links for the range (24 hours, 7 days, 30 days), for the window before and
  * after, and for now. The data comes from the data endpoint (see the entity history spec, 3.7): columnar JSON, UTC epoch seconds,
  * with null for a gap. A window that ends now refreshes itself (every minute on 24 hours, 5 minutes on 7 days, an hour on 30 days); one that ends earlier has nothing to refresh.
  *
@@ -41,7 +41,7 @@
     var MINUTE = 60 * 1000;
 
     /**
-     * The ranges the buttons offer, in order, and how often a window that ends now of each is refreshed: a point on a longer range
+     * The ranges the links offer, in order, and how often a window that ends now of each is refreshed: a point on a longer range
      * is a longer span of time, so it changes more slowly.
      */
     var RANGES = [
@@ -623,27 +623,29 @@
         }
     };
 
-    /** Switches between degrees Celsius and Fahrenheit, and shows the data that is on the chart again in the new unit. */
-    DomView.prototype.toggleUnit = function () {
-        this.unit = this.unit === "F" ? "C" : "F";
+    /** Shows the temperatures in the unit, "C" or "F", and the data that is on the chart again in it. */
+    DomView.prototype.setUnit = function (unit) {
+        if (unit === this.unit) {
+            return;
+        }
+
+        this.unit = unit;
         this.saveUnit();
-        this.updateUnitButton();
+        this.updateUnitLinks();
 
         if (this.raw !== null) {
             this.showData(this.raw, this.bounds.fromMs, this.bounds.toMs);
         }
     };
 
-    DomView.prototype.updateUnitButton = function () {
-        if (!this.unitButton) {
+    /** The unit that is shown is text, and the other is a link to it. */
+    DomView.prototype.updateUnitLinks = function () {
+        if (!this.unitLinks) {
             return;
         }
 
-        var other = this.unit === "F" ? "Celsius" : "Fahrenheit";
-
-        this.unitButton.textContent = this.unit === "F" ? "\u00b0F" : "\u00b0C";
-        this.unitButton.setAttribute("title", "Temperatures are in " + (this.unit === "F" ? "Fahrenheit" : "Celsius") + ". Show " + other);
-        this.unitButton.setAttribute("aria-label", "Show temperatures in " + other);
+        this.unitLinks.C.setAvailable(this.unit !== "C");
+        this.unitLinks.F.setAvailable(this.unit !== "F");
     };
 
     /** How wide the plot can be: the width of the element it is drawn in, or of the chart if that has none yet. */
@@ -669,37 +671,43 @@
         var self = this;
 
         this.toolbar = this.element("div", "chart-toolbar");
-        this.rangeButtons = {};
-        this.previousButton = this.button("\u2039 Previous", "Show the period before this one", function () {
+        this.rangeLinks = {};
+        this.previousLink = this.link("\u2039 Previous", "Show the period before this one", function () {
             self.chart.previous();
         });
-        this.toolbar.appendChild(this.previousButton);
+        this.toolbar.appendChild(this.previousLink);
 
         RANGES.forEach(function (range) {
-            var button = self.button(range.label, "Show " + range.label, function () {
+            var link = self.link(range.label, "Show " + range.label, function () {
                 self.chart.selectRange(range.key);
             });
 
-            self.rangeButtons[range.key] = button;
-            self.toolbar.appendChild(button);
+            self.rangeLinks[range.key] = link;
+            self.toolbar.appendChild(link);
         });
 
-        this.nextButton = this.button("Next \u203a", "Show the period after this one", function () {
+        this.nextLink = this.link("Next \u203a", "Show the period after this one", function () {
             self.chart.next();
         });
-        this.nowButton = this.button("Now", "Show the latest data", function () {
+        this.nowLink = this.link("Now", "Show the latest data", function () {
             self.chart.goToNow();
         });
-        this.toolbar.appendChild(this.nextButton);
-        this.toolbar.appendChild(this.nowButton);
+        this.toolbar.appendChild(this.nextLink);
+        this.toolbar.appendChild(this.nowLink);
 
         if (hasConvertible(this.config.series)) {
-            this.unitButton = this.button("", "", function () {
-                self.toggleUnit();
-            });
-            this.unitButton.className += " unit-toggle";
-            this.updateUnitButton();
-            this.toolbar.appendChild(this.unitButton);
+            this.unitLinks = {
+                C: this.link("\u00b0C", "Show temperatures in Celsius", function () {
+                    self.setUnit("C");
+                }),
+                F: this.link("\u00b0F", "Show temperatures in Fahrenheit", function () {
+                    self.setUnit("F");
+                })
+            };
+            this.unitLinks.C.className += " unit-first";
+            this.toolbar.appendChild(this.unitLinks.C);
+            this.toolbar.appendChild(this.unitLinks.F);
+            this.updateUnitLinks();
         }
 
         this.label = this.element("div", "chart-window");
@@ -714,30 +722,55 @@
         this.root.appendChild(this.surface);
     };
 
-    DomView.prototype.button = function (text, title, onPress) {
-        var button = this.element("button", "chart-button", text);
+    /**
+     * A plain link that does something on the page. It can be made unavailable, which leaves its text where it is and takes the link
+     * away: it has no address, is not in the tab order, and a press does nothing.
+     */
+    DomView.prototype.link = function (text, title, onPress) {
+        var link = this.element("a", "chart-link", text);
 
-        button.type = "button";
-        button.setAttribute("title", title);
-        button.setAttribute("aria-label", title);
-        button.addEventListener("click", onPress, false);
+        link.available = true;
+        link.setAttribute("title", title);
+        link.setAttribute("role", "link");
+        link.addEventListener("click", function (event) {
+            if (event && event.preventDefault) {
+                event.preventDefault();
+            }
 
-        return button;
+            if (link.available) {
+                onPress();
+            }
+        }, false);
+        link.setAvailable = function (available) {
+            link.available = available;
+            link.className = "chart-link" + (available ? "" : " unavailable") + (link.className.indexOf(" unit-first") >= 0 ? " unit-first" : "");
+
+            if (available) {
+                link.setAttribute("href", "#");
+                link.setAttribute("role", "link");
+                link.removeAttribute("aria-disabled");
+            } else {
+                link.removeAttribute("href");
+                link.removeAttribute("role");
+                link.setAttribute("aria-disabled", "true");
+            }
+        };
+        link.setAvailable(true);
+
+        return link;
     };
 
     DomView.prototype.setControls = function (controls) {
         var self = this;
 
+        // The range that is shown is text, and the others are links to them.
         controls.ranges.forEach(function (range) {
-            var button = self.rangeButtons[range.key];
-
-            button.className = "chart-button" + (range.active ? " active" : "");
-            button.setAttribute("aria-pressed", range.active ? "true" : "false");
+            self.rangeLinks[range.key].setAvailable(!range.active);
         });
 
-        this.previousButton.disabled = false;
-        this.nextButton.disabled = !controls.canNext;
-        this.nowButton.disabled = !controls.canNow;
+        this.previousLink.setAvailable(true);
+        this.nextLink.setAvailable(controls.canNext);
+        this.nowLink.setAvailable(controls.canNow);
         this.label.textContent = formatWindow(controls.from, controls.to, controls.timeZone, this.env.intl, this.env.now());
     };
 
