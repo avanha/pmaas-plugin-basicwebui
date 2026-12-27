@@ -6,11 +6,12 @@
  *                      {"name":"humidity","label":"Humidity","color":"#2e86de","axis":"right"}]'></div>
  *
  * and this script draws it with uPlot: a line (or filled) series for each column of the data source's answer it has a
- * description for, on a left and a right axis, with links for the range (24 hours, 7 days, 30 days), for the window before and
- * after, and for now. The data comes from the data endpoint (see the entity history spec, 3.7): columnar JSON, UTC epoch seconds,
- * with null for a gap. A window that ends now refreshes itself (every minute on 24 hours, 5 minutes on 7 days, an hour on 30 days); one that ends earlier has nothing to refresh.
+ * description for, on a left and a right axis. The charts of a page share one set of controls, in an element with the class
+ * pmaas-chart-controls if there is one (and before the first chart if not): links for the range (24 hours, 7 days, 30 days), for the
+ * window before and after, and for now, and for the unit of temperatures. They all show the same window, and move together.
+ * The data comes from the data endpoint (see the entity history spec, 3.7): columnar JSON, UTC epoch seconds, with null for a gap. A window that ends now refreshes itself (every minute on 24 hours, 5 minutes on 7 days, an hour on 30 days); one that ends earlier has nothing to refresh.
  *
- * A series that says "convert":"temperature" is in degrees Celsius from the server, and the chart has a button that shows it in Celsius or
+ * A series that says "convert":"temperature" is in degrees Celsius from the server, and the controls have links that show it in Celsius or
  * Fahrenheit (Celsius until the browser chooses, and then the choice is kept in its storage). Each scale gets 5 equal, round steps
  * and every axis has a tick on each, so the right axis's ticks are on the left axis's grid lines.
  *
@@ -291,68 +292,57 @@
         return false;
     }
 
+    /** The temperature unit a browser shows, "C" unless it chose "F". Storage that is missing or throws is no choice. */
+    function readUnit(storage) {
+        try {
+            return storage && storage.getItem(UNIT_KEY) === "F" ? "F" : "C";
+        } catch (error) {
+            return "C";
+        }
+    }
+
+    function saveUnit(storage, unit) {
+        try {
+            if (storage) {
+                storage.setItem(UNIT_KEY, unit);
+            }
+        } catch (error) {
+            // Kept for as long as the page lives.
+        }
+    }
+
     /**
-     * Shows a window of data and lets it be moved. It does not draw: it asks its view to.
+     * One chart: asks for the data of the window it is given, which is shared with the other charts of the page (see ChartGroup),
+     * and has its view show it. It does not draw: the view does.
      *
-     * env: now(), setTimer(fn, ms), clearTimer(id), request(url, callback(error, answer)), isHidden(), width() (of the plot, for
-     * how many points to ask for),
-     * view, and config {url, defaultRange, series}.
-     *
-     * view: setControls({range, ranges, canNext, canNow, label}), showData(model, fromMs, toMs), showEmpty(), showError(text), busy(bool).
+     * env: request(url, callback(error, answer)), width() (of the plot, for how many points to ask for), window (a RangeWindow),
+     * config {url, series}, and view: showData(model, fromMs, toMs), showEmpty(), showError(text), busy(bool), setUnit(unit).
      */
     function Chart(env) {
         this.env = env;
-        this.window = new RangeWindow(env.now, env.config.defaultRange);
         this.sequence = 0;
-        this.timer = null;
         this.model = null;
     }
 
-    Chart.prototype.start = function () {
-        this.load(false);
-    };
-
     Chart.prototype.stop = function () {
-        this.cancelTimer();
         this.sequence++;
     };
 
-    Chart.prototype.cancelTimer = function () {
-        if (this.timer !== null) {
-            this.env.clearTimer(this.timer);
-            this.timer = null;
-        }
-    };
-
-    Chart.prototype.controls = function () {
-        var ranges = [];
-
-        for (var i = 0; i < RANGES.length; i++) {
-            ranges.push({key: RANGES[i].key, label: RANGES[i].label, active: RANGES[i].key === this.window.range.key});
-        }
-
-        return {
-            ranges: ranges,
-            canNext: !this.window.atNow(),
-            canNow: !this.window.atNow(),
-            from: this.window.from(),
-            to: this.window.to(),
-            timeZone: this.model ? this.model.timeZone : null
-        };
+    /** The time zone the server answered with, null before it has. */
+    Chart.prototype.timeZone = function () {
+        return this.model ? this.model.timeZone : null;
     };
 
     /**
      * Asks for the data of the window. Only the newest request counts: an answer to an older one, which the page has moved on
-     * from, is dropped. silent is a refresh, which does not blank what is shown while it waits.
+     * from, is dropped, and done is not called for it. silent is a refresh, which does not blank what is shown while it waits.
+     * done() is called when the answer, or the failure, has been shown.
      */
-    Chart.prototype.load = function (silent) {
+    Chart.prototype.load = function (silent, done) {
         var self = this;
         var sequence = ++this.sequence;
-        var fromMs = this.window.from();
-        var toMs = this.window.to();
-
-        this.cancelTimer();
-        this.env.view.setControls(this.controls());
+        var fromMs = this.env.window.from();
+        var toMs = this.env.window.to();
 
         if (!silent) {
             this.env.view.busy(true);
@@ -377,13 +367,110 @@
                 }
             }
 
-            self.env.view.setControls(self.controls());
-            self.scheduleRefresh();
+            if (done) {
+                done();
+            }
+        });
+    };
+
+    /**
+     * What the charts of a page share: the window they show (a range, and where it ends), the controls that move it, the unit
+     * temperatures are in, and the refresh. Moving the window loads every chart again.
+     *
+     * env: now(), setTimer(fn, ms), clearTimer(id), isHidden(), defaultRange, storage. Set toolbar (setControls(controls),
+     * setUnit(unit)) before start, and add the charts.
+     */
+    function ChartGroup(env) {
+        this.env = env;
+        this.window = new RangeWindow(env.now, env.defaultRange);
+        this.unit = readUnit(env.storage);
+        this.charts = [];
+        this.toolbar = null;
+        this.timer = null;
+        this.reloadId = 0;
+    }
+
+    ChartGroup.prototype.add = function (chart) {
+        this.charts.push(chart);
+    };
+
+    ChartGroup.prototype.start = function () {
+        this.reload(false);
+    };
+
+    ChartGroup.prototype.stop = function () {
+        this.cancelTimer();
+        this.reloadId++;
+        this.charts.forEach(function (chart) {
+            chart.stop();
+        });
+    };
+
+    ChartGroup.prototype.cancelTimer = function () {
+        if (this.timer !== null) {
+            this.env.clearTimer(this.timer);
+            this.timer = null;
+        }
+    };
+
+    ChartGroup.prototype.controls = function () {
+        var ranges = [];
+        var timeZone = null;
+
+        for (var i = 0; i < RANGES.length; i++) {
+            ranges.push({key: RANGES[i].key, label: RANGES[i].label, active: RANGES[i].key === this.window.range.key});
+        }
+
+        for (var c = 0; c < this.charts.length && timeZone === null; c++) {
+            timeZone = this.charts[c].timeZone();
+        }
+
+        return {
+            ranges: ranges,
+            canNext: !this.window.atNow(),
+            canNow: !this.window.atNow(),
+            from: this.window.from(),
+            to: this.window.to(),
+            timeZone: timeZone
+        };
+    };
+
+    /**
+     * Loads the window into every chart. A reload that is overtaken by another is forgotten, so the refresh waits for the newest.
+     * The refresh is set once all the charts have shown their answer.
+     */
+    ChartGroup.prototype.reload = function (silent) {
+        var self = this;
+        var id = ++this.reloadId;
+        var pending = this.charts.length;
+
+        this.cancelTimer();
+        this.toolbar.setControls(this.controls());
+
+        function loaded() {
+            if (id !== self.reloadId) {
+                return;
+            }
+
+            pending--;
+
+            if (pending === 0) {
+                self.toolbar.setControls(self.controls());
+                self.scheduleRefresh();
+            }
+        }
+
+        if (pending === 0) {
+            return;
+        }
+
+        this.charts.forEach(function (chart) {
+            chart.load(silent, loaded);
         });
     };
 
     /** A window that ends now is refreshed at the interval of its range; one that ended earlier has nothing new in it. */
-    Chart.prototype.scheduleRefresh = function () {
+    ChartGroup.prototype.scheduleRefresh = function () {
         var self = this;
 
         if (!this.window.atNow()) {
@@ -397,29 +484,43 @@
                 // Nobody is looking: keep the time, and look again when they might be.
                 self.scheduleRefresh();
             } else {
-                self.load(true);
+                self.reload(true);
             }
         }, this.window.range.refreshMs);
     };
 
-    Chart.prototype.selectRange = function (key) {
+    ChartGroup.prototype.selectRange = function (key) {
         this.window.setRange(key);
-        this.load(false);
+        this.reload(false);
     };
 
-    Chart.prototype.previous = function () {
+    ChartGroup.prototype.previous = function () {
         this.window.previous();
-        this.load(false);
+        this.reload(false);
     };
 
-    Chart.prototype.next = function () {
+    ChartGroup.prototype.next = function () {
         this.window.next();
-        this.load(false);
+        this.reload(false);
     };
 
-    Chart.prototype.goToNow = function () {
+    ChartGroup.prototype.goToNow = function () {
         this.window.goToNow();
-        this.load(false);
+        this.reload(false);
+    };
+
+    /** Shows the temperatures of every chart in the unit, "C" or "F", and keeps the choice for this browser. */
+    ChartGroup.prototype.setUnit = function (unit) {
+        if (unit === this.unit) {
+            return;
+        }
+
+        this.unit = unit;
+        saveUnit(this.env.storage, unit);
+        this.toolbar.setUnit(unit);
+        this.charts.forEach(function (chart) {
+            chart.env.view.setUnit(unit);
+        });
     };
 
     /** The time, as text, in the zone the chart is in (a name), or the browser's. */
@@ -540,153 +641,29 @@
         return options;
     }
 
-    /** The page's elements for one chart, and what the Chart tells them to show. */
-    function DomView(env, root, config) {
-        this.env = env;
-        this.document = env.document;
-        this.root = root;
-        this.config = config;
-        this.plot = null;
-        this.shape = null;
-        this.model = null;
-        // The window on the time axis, which the plot reads each time it scales, so that it is one object for as long as the plot lives.
-        this.bounds = {fromMs: 0, toMs: 0};
-        this.chart = null;
-        // What the plot reads its ranges from, as it is shown (see applyUnits), and the model as the server sent it.
-        this.holder = {model: null};
-        this.raw = null;
-        this.unit = this.readUnit();
-        this.build();
-    }
-
-    /** The temperature unit this browser shows, "C" unless it chose "F". */
-    DomView.prototype.readUnit = function () {
-        try {
-            return this.env.storage && this.env.storage.getItem(UNIT_KEY) === "F" ? "F" : "C";
-        } catch (error) {
-            return "C";
-        }
-    };
-
-    DomView.prototype.saveUnit = function () {
-        try {
-            if (this.env.storage) {
-                this.env.storage.setItem(UNIT_KEY, this.unit);
-            }
-        } catch (error) {
-            // Kept for as long as the page lives.
-        }
-    };
-
-    /** Shows the temperatures in the unit, "C" or "F", and the data that is on the chart again in it. */
-    DomView.prototype.setUnit = function (unit) {
-        if (unit === this.unit) {
-            return;
-        }
-
-        this.unit = unit;
-        this.saveUnit();
-        this.updateUnitLinks();
-
-        if (this.raw !== null) {
-            this.showData(this.raw, this.bounds.fromMs, this.bounds.toMs);
-        }
-    };
-
-    /** The unit that is shown is text, and the other is a link to it. */
-    DomView.prototype.updateUnitLinks = function () {
-        if (!this.unitLinks) {
-            return;
-        }
-
-        this.unitLinks.C.setAvailable(this.unit !== "C");
-        this.unitLinks.F.setAvailable(this.unit !== "F");
-    };
-
-    /** How wide the plot can be: the width of the element it is drawn in, or of the chart if that has none yet. */
-    DomView.prototype.width = function () {
-        return this.surface.clientWidth || this.root.clientWidth || 0;
-    };
-
-    DomView.prototype.element = function (tag, className, text) {
-        var element = this.document.createElement(tag);
+    function makeElement(document, tag, className, text) {
+        var element = document.createElement(tag);
 
         if (className) {
             element.className = className;
         }
 
         if (text !== undefined) {
-            element.appendChild(this.document.createTextNode(text));
+            element.appendChild(document.createTextNode(text));
         }
 
         return element;
-    };
-
-    DomView.prototype.build = function () {
-        var self = this;
-
-        this.toolbar = this.element("div", "chart-toolbar");
-        this.rangeLinks = {};
-        this.previousLink = this.link("\u2039 Previous", "Show the period before this one", function () {
-            self.chart.previous();
-        });
-        this.toolbar.appendChild(this.previousLink);
-
-        RANGES.forEach(function (range) {
-            var link = self.link(range.label, "Show " + range.label, function () {
-                self.chart.selectRange(range.key);
-            });
-
-            self.rangeLinks[range.key] = link;
-            self.toolbar.appendChild(link);
-        });
-
-        this.nextLink = this.link("Next \u203a", "Show the period after this one", function () {
-            self.chart.next();
-        });
-        this.nowLink = this.link("Now", "Show the latest data", function () {
-            self.chart.goToNow();
-        });
-        this.toolbar.appendChild(this.nextLink);
-        this.toolbar.appendChild(this.nowLink);
-
-        if (hasConvertible(this.config.series)) {
-            this.unitLinks = {
-                C: this.link("\u00b0C", "Show temperatures in Celsius", function () {
-                    self.setUnit("C");
-                }),
-                F: this.link("\u00b0F", "Show temperatures in Fahrenheit", function () {
-                    self.setUnit("F");
-                })
-            };
-            this.unitLinks.C.className += " unit-first";
-            this.toolbar.appendChild(this.unitLinks.C);
-            this.toolbar.appendChild(this.unitLinks.F);
-            this.updateUnitLinks();
-        }
-
-        this.label = this.element("div", "chart-window");
-        this.message = this.element("div", "chart-message");
-        this.surface = this.element("div", "chart-surface");
-        this.tooltip = this.element("div", "chart-tooltip");
-        this.tooltip.style.display = "none";
-
-        this.root.appendChild(this.toolbar);
-        this.root.appendChild(this.label);
-        this.root.appendChild(this.message);
-        this.root.appendChild(this.surface);
-    };
+    }
 
     /**
      * A plain link that does something on the page. It can be made unavailable, which leaves its text where it is and takes the link
      * away: it has no address, is not in the tab order, and a press does nothing.
      */
-    DomView.prototype.link = function (text, title, onPress) {
-        var link = this.element("a", "chart-link", text);
+    function makeLink(document, text, title, onPress) {
+        var link = makeElement(document, "a", "chart-link", text);
 
         link.available = true;
         link.setAttribute("title", title);
-        link.setAttribute("role", "link");
         link.addEventListener("click", function (event) {
             if (event && event.preventDefault) {
                 event.preventDefault();
@@ -713,20 +690,56 @@
         link.setAvailable(true);
 
         return link;
+    }
+
+    /** The page's elements for one chart, and what its Chart tells them to show: the plot, and a message in its place. */
+    function DomView(env, root, config, unit) {
+        this.env = env;
+        this.document = env.document;
+        this.root = root;
+        this.config = config;
+        this.plot = null;
+        this.shape = null;
+        this.model = null;
+        // The window on the time axis, which the plot reads each time it scales, so that it is one object for as long as the plot lives.
+        this.bounds = {fromMs: 0, toMs: 0};
+        // What the plot reads its ranges from, as it is shown (see applyUnits), and the model as the server sent it.
+        this.holder = {model: null};
+        this.raw = null;
+        this.unit = unit === "F" ? "F" : "C";
+        this.build();
+    }
+
+    /** Shows the temperatures in the unit, "C" or "F", and the data that is on the chart again in it. */
+    DomView.prototype.setUnit = function (unit) {
+        if (unit === this.unit) {
+            return;
+        }
+
+        this.unit = unit;
+
+        if (this.raw !== null) {
+            this.showData(this.raw, this.bounds.fromMs, this.bounds.toMs);
+        }
     };
 
-    DomView.prototype.setControls = function (controls) {
-        var self = this;
+    /** How wide the plot can be: the width of the element it is drawn in, or of the chart if that has none yet. */
+    DomView.prototype.width = function () {
+        return this.surface.clientWidth || this.root.clientWidth || 0;
+    };
 
-        // The range that is shown is text, and the others are links to them.
-        controls.ranges.forEach(function (range) {
-            self.rangeLinks[range.key].setAvailable(!range.active);
-        });
+    DomView.prototype.element = function (tag, className, text) {
+        return makeElement(this.document, tag, className, text);
+    };
 
-        this.previousLink.setAvailable(true);
-        this.nextLink.setAvailable(controls.canNext);
-        this.nowLink.setAvailable(controls.canNow);
-        this.label.textContent = formatWindow(controls.from, controls.to, controls.timeZone, this.env.intl, this.env.now());
+    DomView.prototype.build = function () {
+        this.message = this.element("div", "chart-message");
+        this.surface = this.element("div", "chart-surface");
+        this.tooltip = this.element("div", "chart-tooltip");
+        this.tooltip.style.display = "none";
+
+        this.root.appendChild(this.message);
+        this.root.appendChild(this.surface);
     };
 
     DomView.prototype.busy = function (isBusy) {
@@ -841,6 +854,92 @@
         }
     };
 
+    /**
+     * The controls that the charts of a page share: the links that move the window, the range, and the unit of the temperatures,
+     * and the window as text. Its group is set after it is made.
+     */
+    function Toolbar(env, root, options) {
+        var self = this;
+
+        this.env = env;
+        this.document = env.document;
+        this.group = null;
+        this.root = root;
+        this.rangeLinks = {};
+        this.unitLinks = null;
+
+        function link(text, title, onPress) {
+            return makeLink(self.document, text, title, onPress);
+        }
+
+        this.bar = makeElement(this.document, "div", "chart-toolbar");
+        this.previousLink = link("\u2039 Previous", "Show the period before this one", function () {
+            self.group.previous();
+        });
+        this.bar.appendChild(this.previousLink);
+
+        RANGES.forEach(function (range) {
+            var rangeLink = link(range.label, "Show " + range.label, function () {
+                self.group.selectRange(range.key);
+            });
+
+            self.rangeLinks[range.key] = rangeLink;
+            self.bar.appendChild(rangeLink);
+        });
+
+        this.nextLink = link("Next \u203a", "Show the period after this one", function () {
+            self.group.next();
+        });
+        this.nowLink = link("Now", "Show the latest data", function () {
+            self.group.goToNow();
+        });
+        this.bar.appendChild(this.nextLink);
+        this.bar.appendChild(this.nowLink);
+
+        if (options.convertible) {
+            this.unitLinks = {
+                C: link("\u00b0C", "Show temperatures in Celsius", function () {
+                    self.group.setUnit("C");
+                }),
+                F: link("\u00b0F", "Show temperatures in Fahrenheit", function () {
+                    self.group.setUnit("F");
+                })
+            };
+            this.unitLinks.C.className += " unit-first";
+            this.bar.appendChild(this.unitLinks.C);
+            this.bar.appendChild(this.unitLinks.F);
+            this.setUnit(options.unit);
+        }
+
+        this.label = makeElement(this.document, "div", "chart-window");
+        this.root.appendChild(this.bar);
+        this.root.appendChild(this.label);
+    }
+
+    /** The unit that is shown is text, and the other is a link to it. */
+    Toolbar.prototype.setUnit = function (unit) {
+        if (!this.unitLinks) {
+            return;
+        }
+
+        this.unitLinks.C.setAvailable(unit !== "C");
+        this.unitLinks.F.setAvailable(unit !== "F");
+    };
+
+    Toolbar.prototype.setControls = function (controls) {
+        var self = this;
+
+        // The range that is shown is text, and the others are links to them.
+        controls.ranges.forEach(function (range) {
+            self.rangeLinks[range.key].setAvailable(!range.active);
+        });
+
+        this.previousLink.setAvailable(true);
+        this.nextLink.setAvailable(controls.canNext);
+        this.nowLink.setAvailable(controls.canNow);
+        this.label.textContent = formatWindow(controls.from, controls.to, controls.timeZone, this.env.intl, this.env.now());
+    };
+
     /** Reads a chart's description from its element. Returns null if it has none that can be used. */
     function readConfig(element) {
         var url = element.getAttribute("data-url");
@@ -885,7 +984,10 @@
         xhr.send();
     }
 
-    /** Draws every chart on the page. */
+    /**
+     * Draws every chart on the page, with one set of controls for them all: in the element with the class pmaas-chart-controls if
+     * the page has one, and otherwise before the first chart. Returns the charts, which have their group as .group.
+     */
     function start(env) {
         var elements = env.document.querySelectorAll(".pmaas-chart");
 
@@ -894,47 +996,85 @@
         }
 
         var charts = [];
+        var configs = [];
         var reason = libraryProblem(env.global);
+        var i;
 
-        for (var i = 0; i < elements.length; i++) {
-            var config = readConfig(elements[i]);
+        for (i = 0; i < elements.length; i++) {
+            configs.push(readConfig(elements[i]));
+        }
 
+        if (reason !== null) {
+            for (i = 0; i < elements.length; i++) {
+                if (configs[i] !== null) {
+                    new DomView(env, elements[i], configs[i], "C").showError(reason);
+                }
+            }
+
+            return charts;
+        }
+
+        var first = -1;
+        var convertible = false;
+
+        for (i = 0; i < configs.length; i++) {
+            if (configs[i] !== null) {
+                first = first < 0 ? i : first;
+                convertible = convertible || hasConvertible(configs[i].series);
+            }
+        }
+
+        if (first < 0) {
+            return charts;
+        }
+
+        var controlsRoot = env.document.querySelector ? env.document.querySelector(".pmaas-chart-controls") : null;
+
+        if (!controlsRoot) {
+            controlsRoot = makeElement(env.document, "div", "pmaas-chart-controls");
+            elements[first].parentNode.insertBefore(controlsRoot, elements[first]);
+        }
+
+        var group = new ChartGroup({
+            now: env.now,
+            setTimer: env.setTimer,
+            clearTimer: env.clearTimer,
+            isHidden: env.isHidden,
+            defaultRange: configs[first].defaultRange,
+            storage: env.storage
+        });
+
+        group.toolbar = new Toolbar(env, controlsRoot, {convertible: convertible, unit: group.unit});
+        group.toolbar.group = group;
+
+        configs.forEach(function (config, index) {
             if (config === null) {
-                continue;
+                return;
             }
 
-            var view = new DomView(env, elements[i], config);
-
-            if (reason !== null) {
-                view.showError(reason);
-                continue;
-            }
-
+            var view = new DomView(env, elements[index], config, group.unit);
             var chart = new Chart({
-                now: env.now,
-                setTimer: env.setTimer,
-                clearTimer: env.clearTimer,
                 request: env.request,
-                isHidden: env.isHidden,
                 width: function () {
                     return view.width();
                 },
                 view: view,
-                config: config
+                config: config,
+                window: group.window
             });
 
-            view.chart = chart;
+            group.add(chart);
             charts.push(chart);
-            chart.start();
-        }
+        });
 
-        if (charts.length) {
-            env.onResize(function () {
-                charts.forEach(function (chart) {
-                    chart.env.view.resize();
-                });
+        charts.group = group;
+        group.start();
+
+        env.onResize(function () {
+            charts.forEach(function (chart) {
+                chart.env.view.resize();
             });
-        }
+        });
 
         return charts;
     }
@@ -943,6 +1083,9 @@
         RANGES: RANGES,
         RangeWindow: RangeWindow,
         Chart: Chart,
+        ChartGroup: ChartGroup,
+        Toolbar: Toolbar,
+        readUnit: readUnit,
         DomView: DomView,
         dataUrl: dataUrl,
         pointsFor: pointsFor,

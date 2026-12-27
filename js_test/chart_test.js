@@ -172,80 +172,100 @@ test("a series is described with its value rounded to a tenth, or a dash for a g
     assert.strictEqual(chart.describeSeries(s, null), "Temperature: \u2014");
 });
 
-// --- the controller ---
+// --- the charts of a page ---
 
-function chartFixture(opts) {
+function memoryStorage(initial) {
+    var data = {};
+    if (initial) { data[chart.UNIT_KEY] = initial; }
+    return {getItem: function (k) { return k in data ? data[k] : null; }, setItem: function (k, v) { data[k] = v; }, data: data};
+}
+
+// A group of charts with fakes for the clock, the requests, the toolbar and each chart's view.
+function groupFixture(opts) {
     opts = opts || {};
     var c = fakeClock();
-    var f = {c: c, requests: [], hidden: false, calls: []};
-    var view = {
-        setControls: function (controls) { f.calls.push(["controls", controls]); f.lastControls = controls; },
-        busy: function (b) { f.calls.push(["busy", b]); },
-        showData: function (model, from, to) { f.calls.push(["data", model, from, to]); },
-        showEmpty: function () { f.calls.push(["empty"]); },
-        showError: function (text) { f.calls.push(["error", text]); }
+    var f = {c: c, requests: [], hidden: false, views: [], storage: opts.storage || memoryStorage(), toolbarUnits: []};
+    f.group = new chart.ChartGroup({now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, isHidden: function () { return f.hidden; },
+        defaultRange: opts.range || "24h", storage: f.storage});
+    f.group.toolbar = {
+        setControls: function (controls) { f.lastControls = controls; },
+        setUnit: function (unit) { f.toolbarUnits.push(unit); }
     };
-    f.chart = new chart.Chart({
-        now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, isHidden: function () { return f.hidden; },
-        width: function () { return 640; }, view: view,
-        request: function (url, cb) { f.requests.push({url: url, cb: cb}); },
-        config: {url: "/entity/x/data?source=climate", defaultRange: opts.range || "24h", series: SERIES}
-    });
+    f.charts = [];
+    for (var i = 0; i < (opts.charts || 1); i++) {
+        (function (index) {
+            var view = {calls: [], units: []};
+            ["busy", "showData", "showEmpty", "showError"].forEach(function (name) {
+                view[name] = function () { view.calls.push([name].concat([].slice.call(arguments))); };
+            });
+            view.setUnit = function (unit) { view.units.push(unit); };
+            view.kinds = function () { return view.calls.map(function (x) { return x[0]; }); };
+            var one = new chart.Chart({
+                request: function (url, cb) { f.requests.push({url: url, cb: cb, chart: index}); },
+                width: function () { return 640; }, view: view, window: f.group.window,
+                config: {url: "/entity/x/data?source=s" + index, series: SERIES}
+            });
+            f.views.push(view);
+            f.charts.push(one);
+            f.group.add(one);
+        })(i);
+    }
     f.respond = function (i, error, body) { f.requests[i].cb(error, body); };
-    f.kinds = function () { return f.calls.map(function (x) { return x[0]; }); };
     return f;
 }
 
-test("it asks for the window as soon as it starts, with the points the plot can use", function () {
-    var f = chartFixture();
-    f.chart.start();
-    assert.strictEqual(f.requests.length, 1);
+test("every chart asks for the window as soon as the group starts, with the points the plot can use", function () {
+    var f = groupFixture({charts: 2});
+    f.group.start();
+    assert.strictEqual(f.requests.length, 2);
     assert.strictEqual(f.requests[0].url,
-        "/entity/x/data?source=climate&from=" + (T0 - DAY) / 1000 + "&to=" + T0 / 1000 + "&maxPoints=640");
-    assert.deepStrictEqual(f.calls[1], ["busy", true]);
+        "/entity/x/data?source=s0&from=" + (T0 - DAY) / 1000 + "&to=" + T0 / 1000 + "&maxPoints=640");
+    assert.strictEqual(f.requests[1].url,
+        "/entity/x/data?source=s1&from=" + (T0 - DAY) / 1000 + "&to=" + T0 / 1000 + "&maxPoints=640");
+    assert.deepStrictEqual(f.views[0].calls[0], ["busy", true]);
 });
 
-test("an answer is shown with the window it was asked for, and busy ends", function () {
-    var f = chartFixture();
-    f.chart.start();
+test("an answer is shown with the window it was asked for, busy ends, and the controls get the zone", function () {
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, answer());
-    var shown = f.calls.filter(function (x) { return x[0] === "data"; })[0];
+    var shown = f.views[0].calls.filter(function (x) { return x[0] === "showData"; })[0];
     assert.strictEqual(shown[2], T0 - DAY);
     assert.strictEqual(shown[3], T0);
-    assert.ok(f.calls.some(function (x) { return x[0] === "busy" && x[1] === false; }));
+    assert.ok(f.views[0].calls.some(function (x) { return x[0] === "busy" && x[1] === false; }));
     assert.strictEqual(f.lastControls.timeZone, "America/New_York");
 });
 
 test("an answer with no data is the empty state, and an error is shown as it is", function () {
-    var f = chartFixture();
-    f.chart.start();
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, {times: [], columns: []});
-    assert.ok(f.kinds().indexOf("empty") >= 0);
-    f.chart.load(false);
+    assert.ok(f.views[0].kinds().indexOf("showEmpty") >= 0);
+    f.group.reload(false);
     f.respond(1, "The server could not be reached.");
-    assert.deepStrictEqual(f.calls.filter(function (x) { return x[0] === "error"; })[0], ["error", "The server could not be reached."]);
+    assert.deepStrictEqual(f.views[0].calls.filter(function (x) { return x[0] === "showError"; })[0], ["showError", "The server could not be reached."]);
 });
 
 test("an answer to a request that was overtaken is dropped", function () {
-    var f = chartFixture();
-    f.chart.start();
-    f.chart.selectRange("7d");
+    var f = groupFixture();
+    f.group.start();
+    f.group.selectRange("7d");
     f.respond(0, null, answer({times: [1, 2, 3]}));
-    assert.ok(f.kinds().indexOf("data") < 0, "the first answer is too late");
+    assert.ok(f.views[0].kinds().indexOf("showData") < 0, "the first answer is too late");
     f.respond(1, null, answer());
-    assert.strictEqual(f.calls.filter(function (x) { return x[0] === "data"; }).length, 1);
+    assert.strictEqual(f.views[0].calls.filter(function (x) { return x[0] === "showData"; }).length, 1);
 });
 
 test("a window that ends now refreshes every minute, quietly", function () {
-    var f = chartFixture();
-    f.chart.start();
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, answer());
     f.c.advance(MINUTE - 1);
     assert.strictEqual(f.requests.length, 1);
     f.c.advance(1);
     assert.strictEqual(f.requests.length, 2);
     assert.ok(f.requests[1].url.indexOf("to=" + (T0 + MINUTE) / 1000) > 0, "the window has moved on with the clock");
-    assert.strictEqual(f.calls.filter(function (x) { return x[0] === "busy" && x[1] === true; }).length, 1, "a refresh does not blank the chart");
+    assert.strictEqual(f.views[0].calls.filter(function (x) { return x[0] === "busy" && x[1] === true; }).length, 1, "a refresh does not blank the chart");
     f.respond(1, null, answer());
     f.c.advance(MINUTE);
     assert.strictEqual(f.requests.length, 3);
@@ -253,8 +273,8 @@ test("a window that ends now refreshes every minute, quietly", function () {
 
 test("the refresh interval follows the range: a minute, 5 minutes, an hour", function () {
     [["24h", MINUTE], ["7d", 5 * MINUTE], ["30d", 60 * MINUTE]].forEach(function (c) {
-        var f = chartFixture({range: c[0]});
-        f.chart.start();
+        var f = groupFixture({range: c[0]});
+        f.group.start();
         f.respond(0, null, answer());
         f.c.advance(c[1] - 1);
         assert.strictEqual(f.requests.length, 1, c[0]);
@@ -264,10 +284,10 @@ test("the refresh interval follows the range: a minute, 5 minutes, an hour", fun
 });
 
 test("choosing a longer range changes the interval from then on", function () {
-    var f = chartFixture();
-    f.chart.start();
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, answer());
-    f.chart.selectRange("7d");
+    f.group.selectRange("7d");
     f.respond(1, null, answer());
     f.c.advance(5 * MINUTE - 1);
     assert.strictEqual(f.requests.length, 2);
@@ -276,10 +296,10 @@ test("choosing a longer range changes the interval from then on", function () {
 });
 
 test("a window that ended earlier does not refresh", function () {
-    var f = chartFixture();
-    f.chart.start();
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, answer());
-    f.chart.previous();
+    f.group.previous();
     f.respond(1, null, answer());
     f.c.advance(10 * MINUTE);
     assert.strictEqual(f.requests.length, 2);
@@ -288,8 +308,8 @@ test("a window that ended earlier does not refresh", function () {
 });
 
 test("a hidden page does not refresh, and does when it is shown again", function () {
-    var f = chartFixture();
-    f.chart.start();
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, answer());
     f.hidden = true;
     f.c.advance(3 * MINUTE);
@@ -300,12 +320,12 @@ test("a hidden page does not refresh, and does when it is shown again", function
 });
 
 test("going to now follows the clock again and refreshes", function () {
-    var f = chartFixture();
-    f.chart.start();
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, answer());
-    f.chart.previous();
+    f.group.previous();
     f.respond(1, null, answer());
-    f.chart.goToNow();
+    f.group.goToNow();
     f.respond(2, null, answer());
     assert.ok(!f.lastControls.canNext);
     f.c.advance(MINUTE);
@@ -313,22 +333,99 @@ test("going to now follows the clock again and refreshes", function () {
 });
 
 test("choosing a range asks for it, ending where the window ends, and marks it active", function () {
-    var f = chartFixture();
-    f.chart.start();
+    var f = groupFixture();
+    f.group.start();
     f.respond(0, null, answer());
-    f.chart.selectRange("30d");
+    f.group.selectRange("30d");
     assert.ok(f.requests[1].url.indexOf("from=" + (T0 - 30 * DAY) / 1000) > 0);
     assert.deepStrictEqual(f.lastControls.ranges.map(function (r) { return r.active; }), [false, false, true]);
 });
 
-test("a stopped chart ignores answers and does not refresh", function () {
-    var f = chartFixture();
-    f.chart.start();
-    f.chart.stop();
+test("a stopped group ignores answers and does not refresh", function () {
+    var f = groupFixture();
+    f.group.start();
+    f.group.stop();
     f.respond(0, null, answer());
-    assert.ok(f.kinds().indexOf("data") < 0);
+    assert.ok(f.views[0].kinds().indexOf("showData") < 0);
     f.c.advance(5 * MINUTE);
     assert.strictEqual(f.requests.length, 1);
+});
+
+test("the charts of a page show one window: moving it loads every chart with the same times", function () {
+    var f = groupFixture({charts: 3});
+    f.group.start();
+    f.requests.forEach(function (r, i) { f.respond(i, null, answer()); });
+    f.group.previous();
+    assert.strictEqual(f.requests.length, 6);
+    var windows = f.requests.slice(3).map(function (r) { return r.url.replace(/^.*?&from=/, ""); });
+    assert.strictEqual(windows[0], windows[1]);
+    assert.strictEqual(windows[1], windows[2]);
+    assert.ok(f.requests[3].url.indexOf("to=" + (T0 - DAY) / 1000) > 0);
+    f.group.selectRange("7d");
+    assert.strictEqual(f.requests.length, 9);
+    assert.ok(f.requests.slice(6).every(function (r) { return r.url.indexOf("from=" + (T0 - DAY - 7 * DAY) / 1000) > 0; }));
+});
+
+test("the refresh is set once every chart has answered, and a chart that failed counts as answered", function () {
+    var f = groupFixture({charts: 2});
+    f.group.start();
+    f.respond(0, null, answer());
+    f.c.advance(5 * MINUTE);
+    assert.strictEqual(f.requests.length, 2, "one chart is still waiting, so there is no refresh");
+    f.respond(1, "The server could not be reached.");
+    f.c.advance(MINUTE);
+    assert.strictEqual(f.requests.length, 4, "both are asked again");
+});
+
+test("the answers of a reload that was overtaken do not set a refresh", function () {
+    var f = groupFixture({charts: 2});
+    f.group.start();
+    f.group.selectRange("7d");
+    f.respond(0, null, answer());
+    f.respond(1, null, answer());
+    f.c.advance(MINUTE * 4);
+    assert.strictEqual(f.requests.length, 4, "nothing refreshed yet");
+    f.respond(2, null, answer());
+    f.respond(3, null, answer());
+    f.c.advance(5 * MINUTE);
+    assert.strictEqual(f.requests.length, 6, "refreshed once, at the 7 day interval");
+});
+
+test("the controls get the zone of the first chart that has one", function () {
+    var f = groupFixture({charts: 2});
+    f.group.start();
+    f.respond(1, null, answer({timeZone: "Asia/Tokyo"}));
+    assert.strictEqual(f.lastControls.timeZone, null, "chart 1 answered, and it is not the only one waited for");
+    f.respond(0, null, answer());
+    assert.strictEqual(f.lastControls.timeZone, "America/New_York");
+});
+
+test("the unit is Celsius until the browser chooses, and Fahrenheit if it did", function () {
+    assert.strictEqual(groupFixture().group.unit, "C");
+    assert.strictEqual(groupFixture({storage: memoryStorage("F")}).group.unit, "F");
+    var broken = {getItem: function () { throw new Error("no"); }, setItem: function () { throw new Error("no"); }};
+    assert.strictEqual(groupFixture({storage: broken}).group.unit, "C");
+});
+
+test("choosing a unit shows it in every chart and the controls, and keeps the choice", function () {
+    var f = groupFixture({charts: 2});
+    f.group.setUnit("F");
+    assert.deepStrictEqual(f.views.map(function (v) { return v.units; }), [["F"], ["F"]]);
+    assert.deepStrictEqual(f.toolbarUnits, ["F"]);
+    assert.strictEqual(f.storage.data[chart.UNIT_KEY], "F");
+    f.group.setUnit("F");
+    assert.deepStrictEqual(f.toolbarUnits, ["F"], "the unit that is shown is not a change");
+    f.group.setUnit("C");
+    assert.strictEqual(f.storage.data[chart.UNIT_KEY], "C");
+    assert.deepStrictEqual(f.views[1].units, ["F", "C"]);
+});
+
+test("a unit can be chosen when the browser cannot keep it", function () {
+    var broken = {getItem: function () { return null; }, setItem: function () { throw new Error("no"); }};
+    var f = groupFixture({storage: broken});
+    f.group.setUnit("F");
+    assert.strictEqual(f.group.unit, "F");
+    assert.deepStrictEqual(f.views[0].units, ["F"]);
 });
 
 // --- the time, as text ---
@@ -549,81 +646,78 @@ test("only a chart with a convertible series has unit links", function () {
     assert.ok(!chart.hasConvertible(SERIES));
 });
 
-// A view with just enough of a page to build and draw, and a uPlot that records what it was given.
+// A page with just enough in it to build and draw, and a uPlot that records what it was given.
 function fakeElement(tag) {
     var e = {tag: tag, children: [], style: {}, attributes: {}, listeners: {}, className: "", textContent: ""};
-    e.appendChild = function (c) { e.children.push(c); return c; };
+    e.appendChild = function (c) { c.parentNode = e; e.children.push(c); return c; };
+    e.insertBefore = function (c, before) {
+        c.parentNode = e;
+        var at = e.children.indexOf(before);
+        e.children.splice(at < 0 ? e.children.length : at, 0, c);
+        return c;
+    };
     e.addEventListener = function (name, fn) { e.listeners[name] = fn; };
     e.setAttribute = function (n, v) { e.attributes[n] = v; };
+    e.getAttribute = function (n) { return n in e.attributes ? e.attributes[n] : null; };
     e.removeAttribute = function (n) { delete e.attributes[n]; };
     e.click = function () { var prevented = false; e.listeners.click({preventDefault: function () { prevented = true; }}); return prevented; };
     e.clientWidth = 640;
     return e;
 }
 
-function viewFixture(storage) {
-    var plots = [];
-    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+function fakeUPlotClass(plots) {
     var UPlot = function (options, data) {
-        var self = this;
         plots.push({options: options, data: data, setData: []});
         this.over = fakeElement("div");
         this.destroy = function () { plots.destroyed = (plots.destroyed || 0) + 1; };
         this.setData = function (d) { plots[plots.length - 1].setData.push(d); };
         this.setSize = function () {};
-        self.cursor = {};
+        this.cursor = {};
     };
     UPlot.tzDate = function (d, zone) { return {d: d, zone: zone}; };
-    var root = fakeElement("div");
-    var view = new chart.DomView({document: doc, global: {uPlot: UPlot}, intl: null, now: function () { return T0; }, storage: storage || null},
-        root, {url: "/x", defaultRange: "24h", series: CONVERT_SERIES});
-    view.chart = {};
+    return UPlot;
+}
+
+function viewFixture(unit, series) {
+    var plots = [];
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var view = new chart.DomView({document: doc, global: {uPlot: fakeUPlotClass(plots)}, intl: null, now: function () { return T0; }},
+        fakeElement("div"), {url: "/x", defaultRange: "24h", series: series || CONVERT_SERIES}, unit);
     return {view: view, plots: plots};
 }
 
-function memoryStorage(initial) {
-    var data = {};
-    if (initial) { data[chart.UNIT_KEY] = initial; }
-    return {getItem: function (k) { return k in data ? data[k] : null; }, setItem: function (k, v) { data[k] = v; }, data: data};
-}
-
-test("temperatures are shown in Celsius until the browser chooses otherwise", function () {
-    var f = viewFixture(memoryStorage());
+test("a chart shows temperatures in Celsius, or in the unit it was made with", function () {
+    var f = viewFixture();
     f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
     assert.deepStrictEqual(f.plots[0].data[1], [20, null, 21]);
-    assert.ok(!f.view.unitLinks.C.available && f.view.unitLinks.F.available, "Celsius is shown, and Fahrenheit is the link");
+    var g = viewFixture("F");
+    g.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
+    assert.deepStrictEqual(g.plots[0].data[1], [68, null, 69.8]);
 });
 
-test("the links switch the unit, redraws the data that is shown, and keeps the choice", function () {
-    var storage = memoryStorage();
-    var f = viewFixture(storage);
+test("changing the unit draws the data that is shown again, in the new unit", function () {
+    var f = viewFixture("C");
     f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
-    f.view.unitLinks.F.click();
-    assert.ok(f.view.unitLinks.C.available && !f.view.unitLinks.F.available);
-    assert.strictEqual(storage.data[chart.UNIT_KEY], "F");
+    f.view.setUnit("F");
     // The unit is part of the plot's shape, so the plot is built again, with the Fahrenheit data.
     assert.strictEqual(f.plots.length, 2);
     assert.deepStrictEqual(f.plots[1].data[1], [68, null, 69.8]);
-    f.view.unitLinks.C.click();
+    f.view.setUnit("F");
+    assert.strictEqual(f.plots.length, 2, "the same unit is not a change");
+    f.view.setUnit("C");
     assert.deepStrictEqual(f.plots[2].data[1], [20, null, 21]);
-    assert.strictEqual(storage.data[chart.UNIT_KEY], "C");
 });
 
-test("a browser that chose Fahrenheit gets it, and storage that throws is not a problem", function () {
-    var f = viewFixture(memoryStorage("F"));
+test("a unit chosen before there is data is used when there is", function () {
+    var f = viewFixture("C");
+    f.view.setUnit("F");
+    assert.strictEqual(f.plots.length, 0);
     f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
     assert.deepStrictEqual(f.plots[0].data[1], [68, null, 69.8]);
-
-    var broken = {getItem: function () { throw new Error("no"); }, setItem: function () { throw new Error("no"); }};
-    var g = viewFixture(broken);
-    g.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
-    assert.deepStrictEqual(g.plots[0].data[1], [20, null, 21], "Celsius when it cannot be read");
-    g.view.unitLinks.F.click();
-    assert.deepStrictEqual(g.plots[1].data[1], [68, null, 69.8], "and the link works when it cannot be kept");
 });
 
 test("new data in the same unit updates the plot, and its ranges follow the new data", function () {
-    var f = viewFixture(memoryStorage());
+    var f = viewFixture("C");
     f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
     var before = f.plots[0].options.scales.temperature.range(null, 0, 1);
     f.view.showData(chart.plotModel(answer({columns: [
@@ -635,64 +729,188 @@ test("new data in the same unit updates the plot, and its ranges follow the new 
     assert.ok(after[0] <= 30 && after[1] >= 32);
 });
 
-test("a chart with nothing to convert has no unit links", function () {
-    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
-    var view = new chart.DomView({document: doc, global: {}, intl: null, now: function () { return T0; }, storage: null},
-        fakeElement("div"), {url: "/x", defaultRange: "24h", series: SERIES});
-    assert.strictEqual(view.unitLinks, undefined);
+test("a chart has no controls of its own", function () {
+    var f = viewFixture();
+    var tags = [];
+    (function walk(e) { tags.push(e.tag); (e.children || []).forEach(walk); })(f.view.root);
+    assert.ok(tags.indexOf("a") < 0 && tags.indexOf("button") < 0, tags.join());
 });
 
-// --- links ---
+// --- the controls ---
+
+function toolbarFixture(convertible, unit) {
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var calls = [];
+    var group = {};
+    ["previous", "next", "goToNow", "selectRange", "setUnit"].forEach(function (name) {
+        group[name] = function (arg) { calls.push(arg === undefined ? name : name + ":" + arg); };
+    });
+    var root = fakeElement("div");
+    var toolbar = new chart.Toolbar({document: doc, intl: null, now: function () { return T0; }}, root, {convertible: convertible, unit: unit || "C"});
+    toolbar.group = group;
+    return {toolbar: toolbar, calls: calls, root: root};
+}
 
 function controlsFor(f, overrides) {
     var c = {ranges: [{key: "24h", active: true}, {key: "7d", active: false}, {key: "30d", active: false}],
         canNext: false, canNow: false, from: T0 - DAY, to: T0, timeZone: null};
     for (var k in overrides) { c[k] = overrides[k]; }
-    f.view.setControls(c);
+    f.toolbar.setControls(c);
 }
 
-test("the toolbar is plain links, not buttons", function () {
-    var f = viewFixture(memoryStorage());
-    var tags = f.view.toolbar.children.map(function (c) { return c.tag; });
+test("the controls are plain links, not buttons", function () {
+    var f = toolbarFixture(true);
+    var tags = f.toolbar.bar.children.map(function (c) { return c.tag; });
     assert.ok(tags.length >= 8 && tags.every(function (t) { return t === "a"; }), tags.join());
 });
 
 test("a link that is available has an address and does its thing, and the press does not follow the address", function () {
-    var f = viewFixture(memoryStorage());
-    var calls = [];
-    f.view.chart = {previous: function () { calls.push("previous"); }, selectRange: function (k) { calls.push(k); }};
+    var f = toolbarFixture(false);
     controlsFor(f, {});
-    assert.strictEqual(f.view.previousLink.attributes.href, "#");
-    assert.strictEqual(f.view.previousLink.click(), true, "the browser is told not to follow it");
-    f.view.rangeLinks["7d"].click();
-    assert.deepStrictEqual(calls, ["previous", "7d"]);
+    assert.strictEqual(f.toolbar.previousLink.attributes.href, "#");
+    assert.strictEqual(f.toolbar.previousLink.click(), true, "the browser is told not to follow it");
+    f.toolbar.rangeLinks["7d"].click();
+    assert.deepStrictEqual(f.calls, ["previous", "selectRange:7d"]);
 });
 
 test("what is not available keeps its text, loses its link and does nothing when pressed", function () {
-    var f = viewFixture(memoryStorage());
-    var calls = [];
-    f.view.chart = {next: function () { calls.push("next"); }, goToNow: function () { calls.push("now"); },
-        selectRange: function (k) { calls.push(k); }};
+    var f = toolbarFixture(false);
     controlsFor(f, {});
     // Viewing current data: there is no next, now is where it is, and the range that is shown is text.
-    [f.view.nextLink, f.view.nowLink, f.view.rangeLinks["24h"]].forEach(function (link) {
+    [f.toolbar.nextLink, f.toolbar.nowLink, f.toolbar.rangeLinks["24h"]].forEach(function (link) {
         assert.strictEqual(link.attributes.href, undefined);
         assert.strictEqual(link.attributes["aria-disabled"], "true");
         assert.ok(/unavailable/.test(link.className));
         link.click();
     });
-    assert.deepStrictEqual(calls, []);
-    assert.strictEqual(f.view.nextLink.children[0].text, "Next \u203a", "the text stays");
-    assert.strictEqual(f.view.rangeLinks["7d"].attributes.href, "#");
+    assert.deepStrictEqual(f.calls, []);
+    assert.strictEqual(f.toolbar.nextLink.children[0].text, "Next \u203a", "the text stays");
+    assert.strictEqual(f.toolbar.rangeLinks["7d"].attributes.href, "#");
 });
 
 test("going back makes next and now links, and a longer range makes the shorter one a link", function () {
-    var f = viewFixture(memoryStorage());
+    var f = toolbarFixture(false);
     controlsFor(f, {canNext: true, canNow: true, ranges: [{key: "24h", active: false}, {key: "7d", active: true}, {key: "30d", active: false}]});
-    assert.strictEqual(f.view.nextLink.attributes.href, "#");
-    assert.strictEqual(f.view.nowLink.attributes.href, "#");
-    assert.strictEqual(f.view.rangeLinks["24h"].attributes.href, "#");
-    assert.strictEqual(f.view.rangeLinks["7d"].attributes.href, undefined);
+    assert.strictEqual(f.toolbar.nextLink.attributes.href, "#");
+    assert.strictEqual(f.toolbar.nowLink.attributes.href, "#");
+    assert.strictEqual(f.toolbar.rangeLinks["24h"].attributes.href, "#");
+    assert.strictEqual(f.toolbar.rangeLinks["7d"].attributes.href, undefined);
+});
+
+test("both units are shown, and the one in use is text and the other the link", function () {
+    var f = toolbarFixture(true, "C");
+    assert.ok(!f.toolbar.unitLinks.C.available && f.toolbar.unitLinks.F.available);
+    assert.strictEqual(f.toolbar.unitLinks.F.attributes.href, "#");
+    assert.strictEqual(f.toolbar.unitLinks.C.attributes.href, undefined);
+    f.toolbar.unitLinks.C.click();
+    assert.deepStrictEqual(f.calls, [], "the unit in use does nothing");
+    f.toolbar.unitLinks.F.click();
+    assert.deepStrictEqual(f.calls, ["setUnit:F"]);
+    f.toolbar.setUnit("F");
+    assert.ok(f.toolbar.unitLinks.C.available && !f.toolbar.unitLinks.F.available);
+    assert.strictEqual(toolbarFixture(true, "F").toolbar.unitLinks.F.available, false);
+});
+
+test("there are no unit links when nothing on the page has a temperature to convert", function () {
+    var f = toolbarFixture(false);
+    assert.strictEqual(f.toolbar.unitLinks, null);
+    f.toolbar.setUnit("F");
+});
+
+test("the window is shown as text", function () {
+    var f = toolbarFixture(false);
+    controlsFor(f, {});
+    assert.strictEqual(f.toolbar.label.textContent, chart.formatWindow(T0 - DAY, T0, null, null, T0));
+});
+
+// --- the page ---
+
+function pageFixture(opts) {
+    opts = opts || {};
+    var plots = [];
+    var requests = [];
+    var parent = fakeElement("div");
+    var charts = [];
+    for (var i = 0; i < (opts.charts || 2); i++) {
+        var element = fakeElement("div");
+        element.attributes = {"data-url": "/entity/x/data?source=s" + i, "data-series": JSON.stringify(opts.series || CONVERT_SERIES), "data-default-range": "7d"};
+        parent.appendChild(element);
+        charts.push(element);
+    }
+    var controls = opts.controls ? fakeElement("div") : null;
+    var doc = {
+        createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
+        querySelectorAll: function () { return charts; },
+        querySelector: function (selector) { return selector === ".pmaas-chart-controls" ? controls : null; }
+    };
+    var clock = fakeClock();
+    var resizes = [];
+    var started = chart.start({document: doc, global: {uPlot: fakeUPlotClass(plots)}, intl: null, storage: opts.storage || memoryStorage(),
+        now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, isHidden: function () { return false; },
+        request: function (url, cb) { requests.push({url: url, cb: cb}); }, onResize: function (fn) { resizes.push(fn); }});
+    return {started: started, requests: requests, charts: charts, parent: parent, controls: controls, plots: plots, clock: clock, resizes: resizes};
+}
+
+test("a page's charts get one set of controls, put before the first chart, and each asks for its own data", function () {
+    var f = pageFixture();
+    assert.strictEqual(f.started.length, 2);
+    assert.strictEqual(f.parent.children.length, 3, "the controls were added");
+    assert.strictEqual(f.parent.children[0].className, "pmaas-chart-controls");
+    assert.strictEqual(f.parent.children[1], f.charts[0]);
+    assert.strictEqual(f.requests.length, 2);
+    assert.ok(f.requests[0].url.indexOf("source=s0") > 0 && f.requests[1].url.indexOf("source=s1") > 0);
+    assert.strictEqual(f.parent.children[0].children.length, 2, "one toolbar and one label, not one for each chart");
+    assert.strictEqual(f.resizes.length, 1);
+});
+
+test("the default range is the first chart's, and both charts show it", function () {
+    var f = pageFixture();
+    var from = function (r) { return /from=(\d+)/.exec(r.url)[1]; };
+    assert.strictEqual(from(f.requests[0]), from(f.requests[1]));
+    assert.strictEqual(Number(from(f.requests[0])), (T0 - 7 * DAY) / 1000 | 0, "7 days");
+});
+
+test("the page's own controls element is used when there is one", function () {
+    var f = pageFixture({controls: true});
+    assert.strictEqual(f.parent.children.length, 2, "nothing was added to the page");
+    assert.strictEqual(f.controls.children.length, 2);
+});
+
+test("an answer is drawn in the chart it is for, and the controls move all of them", function () {
+    var f = pageFixture();
+    f.requests[0].cb(null, answer());
+    f.requests[1].cb(null, answer());
+    assert.strictEqual(f.plots.length, 2);
+    assert.deepStrictEqual(f.plots[0].data[1], [20, null, 21]);
+    var toolbar = f.started.group.toolbar;
+    toolbar.nowLink.attributes.href === undefined || assert.fail("now is where it is");
+    toolbar.previousLink.click();
+    assert.strictEqual(f.requests.length, 4, "both charts load the earlier period");
+    toolbar.rangeLinks["30d"].click();
+    assert.strictEqual(f.requests.length, 6);
+});
+
+test("the unit link changes the temperatures of every chart that has some", function () {
+    var f = pageFixture();
+    f.requests[0].cb(null, answer());
+    f.requests[1].cb(null, answer());
+    f.started.group.toolbar.unitLinks.F.click();
+    assert.strictEqual(f.plots.length, 4, "both plots are drawn again");
+    assert.deepStrictEqual(f.plots[2].data[1], [68, null, 69.8]);
+    assert.deepStrictEqual(f.plots[3].data[1], [68, null, 69.8]);
+});
+
+test("a page with no chart that has a temperature has no unit links, and a page with none described has no controls", function () {
+    assert.strictEqual(pageFixture({series: SERIES}).started.group.toolbar.unitLinks, null);
+    var parent = fakeElement("div");
+    var broken = fakeElement("div");
+    broken.attributes = {"data-url": "/x", "data-series": "{nope"};
+    parent.appendChild(broken);
+    var charts = chart.start({document: {createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
+        querySelectorAll: function () { return [broken]; }, querySelector: function () { return null; }},
+        global: {uPlot: function () {}}, onResize: function () {}});
+    assert.strictEqual(charts.length, 0);
+    assert.strictEqual(parent.children.length, 1);
 });
 
 test("the script is plain ES5", function () {

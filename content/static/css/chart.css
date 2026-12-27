@@ -1,11 +1,16 @@
 /* The charts on the page of an entity (see js/chart.js). uPlot's own stylesheet comes with uPlot. */
 
 .pmaas-chart {
-    margin-top: 1rem;
+    margin-top: 0.4rem;
     position: relative;
 }
 
-.pmaas-chart .chart-toolbar {
+/* The controls the charts of a page share. */
+.pmaas-chart-controls {
+    margin-top: 1rem;
+}
+
+.pmaas-chart-controls .chart-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -13,7 +18,7 @@
     margin-bottom: 0.4rem;
 }
 
-.pmaas-chart .chart-link {
+.pmaas-chart-controls .chart-link {
     font-size: 0.9rem;
     color: #1c5fb8;
     text-decoration: underline;
@@ -21,17 +26,17 @@
 }
 
 /* Text where a link is not possible: the range that is shown, no next period from now, now when it is now, the unit in use. */
-.pmaas-chart .chart-link.unavailable {
+.pmaas-chart-controls .chart-link.unavailable {
     color: inherit;
     text-decoration: none;
     cursor: default;
 }
 
-.pmaas-chart .chart-link.unit-first {
+.pmaas-chart-controls .chart-link.unit-first {
     margin-left: 0.6rem;
 }
 
-.pmaas-chart .chart-window {
+.pmaas-chart-controls .chart-window {
     color: #666;
     font-size: 0.8rem;
     margin-bottom: 0.25rem;
