@@ -471,6 +471,195 @@ test("a series that two series share a scale with shares its axis, and a filled 
     assert.strictEqual(o.series[2].fill, undefined);
 });
 
+// --- units and ticks ---
+
+test("a nice step is 1, 2 or 5 times a power of ten, and not less than asked", function () {
+    [[0.07, 0.1], [0.1, 0.1], [0.11, 0.2], [0.3, 0.5], [0.6, 1], [1.7, 2], [3, 5], [7, 10], [12, 20], [0, 1]].forEach(function (c) {
+        assert.ok(Math.abs(chart.niceStep(c[0]) - c[1]) < 1e-9, c[0] + " -> " + chart.niceStep(c[0]));
+    });
+});
+
+test("a nice range is 5 equal round steps that cover the values", function () {
+    var r = chart.niceRange(20.3, 22.9, 5);
+    // 2.6 of span is 0.52 a step, and the next round step up from that is 1.
+    assert.deepStrictEqual([r.min, r.max, r.step], [20, 25, 1]);
+    r = chart.niceRange(45.6, 50.4, 5);
+    assert.deepStrictEqual([r.min, r.max, r.step], [44, 54, 2]);
+    r = chart.niceRange(20.1, 22.4, 5);
+    assert.deepStrictEqual([r.min, r.max, r.step], [20, 22.5, 0.5]);
+    // The values need more than the first step that fits would cover once the start is rounded down.
+    r = chart.niceRange(49, 56, 5);
+    assert.ok(r.min <= 49 && r.max >= 56 && Math.abs((r.max - r.min) / 5 - r.step) < 1e-9);
+});
+
+test("a nice range of one value, or of values that do not span, still has a span", function () {
+    var r = chart.niceRange(21, 21, 5);
+    assert.ok(r.min <= 21 && r.max >= 21 && r.max > r.min);
+    assert.strictEqual(chart.niceRange(NaN, 1, 5), null);
+    assert.strictEqual(chart.niceRange(Infinity, Infinity, 5), null);
+});
+
+test("every range covers what it was made for", function () {
+    for (var i = 0; i < 500; i++) {
+        var a = (Math.random() - 0.3) * 120;
+        var b = a + Math.random() * 40 * Math.random();
+        var r = chart.niceRange(a, b, 5);
+        assert.ok(r.min <= a + 1e-9 && r.max >= b - 1e-9, a + " " + b + " " + JSON.stringify(r));
+        assert.ok(Math.abs((r.max - r.min) / 5 - r.step) < 1e-6);
+    }
+});
+
+test("the ticks are 6 evenly spaced positions, ends included, without float dust", function () {
+    assert.deepStrictEqual(chart.tickSplits(20, 23, 5), [20, 20.6, 21.2, 21.8, 22.4, 23]);
+    assert.deepStrictEqual(chart.tickSplits(0.1, 0.6, 5), [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+});
+
+test("Fahrenheit is 9/5 and 32", function () {
+    assert.strictEqual(chart.toFahrenheit(0), 32);
+    assert.strictEqual(chart.toFahrenheit(100), 212);
+    assert.ok(Math.abs(chart.toFahrenheit(-40) + 40) < 1e-9);
+});
+
+var CONVERT_SERIES = [
+    {name: "temperature", label: "Temperature", color: "#1c7ed6", axis: "left", convert: "temperature"},
+    {name: "humidity", label: "Humidity", color: "#e8590c", axis: "right"}
+];
+
+test("Fahrenheit converts only the series that say so, keeps gaps and changes the unit", function () {
+    var m = chart.plotModel(answer(), CONVERT_SERIES);
+    var f = chart.applyUnits(m, "F");
+    assert.deepStrictEqual(f.data[1], [68, null, 69.8]);
+    assert.deepStrictEqual(f.data[2], [40, 41, null]);
+    assert.deepStrictEqual(f.series.map(function (s) { return s.unit; }), ["\u00b0F", "%"]);
+    assert.deepStrictEqual(m.data[1], [20, null, 21], "the model that was given is not changed");
+    var c = chart.applyUnits(m, "C");
+    assert.deepStrictEqual(c.data[1], [20, null, 21]);
+    assert.strictEqual(c.series[0].unit, "\u00b0C");
+});
+
+test("each scale has a range of five round steps, and the axes have as many ticks", function () {
+    var f = chart.applyUnits(chart.plotModel(answer(), CONVERT_SERIES), "F");
+    ["temperature", "humidity"].forEach(function (name) {
+        var r = f.ranges[name];
+        var splits = chart.tickSplits(r.min, r.max, chart.TICK_INTERVALS);
+        assert.strictEqual(splits.length, 6);
+        assert.ok(f.data[name === "temperature" ? 1 : 2].every(function (v) { return v === null || (v >= r.min && v <= r.max); }));
+    });
+    var o = chart.plotOptions(fakeUPlot(false), f, 640, {from: function () { return 0; }, to: function () { return 1; }}, {});
+    var left = o.axes[1].splits(null, 1, f.ranges.temperature.min, f.ranges.temperature.max);
+    var right = o.axes[2].splits(null, 2, f.ranges.humidity.min, f.ranges.humidity.max);
+    assert.strictEqual(left.length, right.length, "the same number of ticks, so the same lines");
+    assert.deepStrictEqual(o.scales.temperature.range(null, 0, 1), [f.ranges.temperature.min, f.ranges.temperature.max]);
+    assert.strictEqual(o.axes[2].grid.show, false);
+    assert.strictEqual(o.axes[1].grid.show, true);
+});
+
+test("a scale with no values takes uPlot's own range", function () {
+    var m = chart.applyUnits(chart.plotModel(answer({columns: [
+        {name: "temperature", unit: "C", values: [null, null, null]}]}), CONVERT_SERIES), "F");
+    assert.strictEqual(m.ranges.temperature, undefined);
+    var o = chart.plotOptions(fakeUPlot(false), m, 640, {from: function () { return 0; }, to: function () { return 1; }}, {});
+    assert.deepStrictEqual(o.scales.temperature.range(null, null, null), [0, 1]);
+    assert.deepStrictEqual(o.scales.temperature.range(null, 3, 4), [3, 4]);
+});
+
+test("only a chart with a convertible series has a unit button", function () {
+    assert.ok(chart.hasConvertible(CONVERT_SERIES));
+    assert.ok(!chart.hasConvertible(SERIES));
+});
+
+// A view with just enough of a page to build and draw, and a uPlot that records what it was given.
+function fakeElement(tag) {
+    var e = {tag: tag, children: [], style: {}, attributes: {}, listeners: {}, className: "", textContent: ""};
+    e.appendChild = function (c) { e.children.push(c); return c; };
+    e.addEventListener = function (name, fn) { e.listeners[name] = fn; };
+    e.setAttribute = function (n, v) { e.attributes[n] = v; };
+    e.click = function () { e.listeners.click(); };
+    e.clientWidth = 640;
+    return e;
+}
+
+function viewFixture(storage) {
+    var plots = [];
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var UPlot = function (options, data) {
+        var self = this;
+        plots.push({options: options, data: data, setData: []});
+        this.over = fakeElement("div");
+        this.destroy = function () { plots.destroyed = (plots.destroyed || 0) + 1; };
+        this.setData = function (d) { plots[plots.length - 1].setData.push(d); };
+        this.setSize = function () {};
+        self.cursor = {};
+    };
+    UPlot.tzDate = function (d, zone) { return {d: d, zone: zone}; };
+    var root = fakeElement("div");
+    var view = new chart.DomView({document: doc, global: {uPlot: UPlot}, intl: null, now: function () { return T0; }, storage: storage || null},
+        root, {url: "/x", defaultRange: "24h", series: CONVERT_SERIES});
+    view.chart = {};
+    return {view: view, plots: plots};
+}
+
+function memoryStorage(initial) {
+    var data = {};
+    if (initial) { data[chart.UNIT_KEY] = initial; }
+    return {getItem: function (k) { return k in data ? data[k] : null; }, setItem: function (k, v) { data[k] = v; }, data: data};
+}
+
+test("temperatures are shown in Celsius until the browser chooses otherwise", function () {
+    var f = viewFixture(memoryStorage());
+    f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
+    assert.deepStrictEqual(f.plots[0].data[1], [20, null, 21]);
+    assert.strictEqual(f.view.unitButton.textContent, "\u00b0C");
+});
+
+test("the button switches the unit, redraws the data that is shown, and keeps the choice", function () {
+    var storage = memoryStorage();
+    var f = viewFixture(storage);
+    f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
+    f.view.unitButton.click();
+    assert.strictEqual(f.view.unitButton.textContent, "\u00b0F");
+    assert.strictEqual(storage.data[chart.UNIT_KEY], "F");
+    // The unit is part of the plot's shape, so the plot is built again, with the Fahrenheit data.
+    assert.strictEqual(f.plots.length, 2);
+    assert.deepStrictEqual(f.plots[1].data[1], [68, null, 69.8]);
+    f.view.unitButton.click();
+    assert.deepStrictEqual(f.plots[2].data[1], [20, null, 21]);
+    assert.strictEqual(storage.data[chart.UNIT_KEY], "C");
+});
+
+test("a browser that chose Fahrenheit gets it, and storage that throws is not a problem", function () {
+    var f = viewFixture(memoryStorage("F"));
+    f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
+    assert.deepStrictEqual(f.plots[0].data[1], [68, null, 69.8]);
+
+    var broken = {getItem: function () { throw new Error("no"); }, setItem: function () { throw new Error("no"); }};
+    var g = viewFixture(broken);
+    g.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
+    assert.deepStrictEqual(g.plots[0].data[1], [20, null, 21], "Celsius when it cannot be read");
+    g.view.unitButton.click();
+    assert.deepStrictEqual(g.plots[1].data[1], [68, null, 69.8], "and the button works when it cannot be kept");
+});
+
+test("new data in the same unit updates the plot, and its ranges follow the new data", function () {
+    var f = viewFixture(memoryStorage());
+    f.view.showData(chart.plotModel(answer(), CONVERT_SERIES), T0 - DAY, T0);
+    var before = f.plots[0].options.scales.temperature.range(null, 0, 1);
+    f.view.showData(chart.plotModel(answer({columns: [
+        {name: "temperature", unit: "C", values: [30, 31, 32]}, {name: "humidity", unit: "%", values: [40, 41, 42]}]}), CONVERT_SERIES), T0 - DAY, T0);
+    assert.strictEqual(f.plots.length, 1, "the same plot");
+    assert.strictEqual(f.plots[0].setData.length, 1);
+    var after = f.plots[0].options.scales.temperature.range(null, 0, 1);
+    assert.notDeepStrictEqual(after, before);
+    assert.ok(after[0] <= 30 && after[1] >= 32);
+});
+
+test("a chart with nothing to convert has no unit button", function () {
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var view = new chart.DomView({document: doc, global: {}, intl: null, now: function () { return T0; }, storage: null},
+        fakeElement("div"), {url: "/x", defaultRange: "24h", series: SERIES});
+    assert.strictEqual(view.unitButton, undefined);
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/chart.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");

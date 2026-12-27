@@ -10,6 +10,10 @@
  * after, and for now. The data comes from the data endpoint (see the entity history spec, 3.7): columnar JSON, UTC epoch seconds,
  * with null for a gap. A window that ends now refreshes itself (every minute on 24 hours, 5 minutes on 7 days, an hour on 30 days); one that ends earlier has nothing to refresh.
  *
+ * A series that says "convert":"temperature" is in degrees Celsius from the server, and the chart has a button that shows it in Celsius or
+ * Fahrenheit (Celsius until the browser chooses, and then the choice is kept in its storage). Each scale gets 5 equal, round steps
+ * and every axis has a tick on each, so the right axis's ticks are on the left axis's grid lines.
+ *
  * The times on the axes are in the time zone the server answered with (the server's own), so that they agree with the days it
  * grouped by, and in the browser's when the server named none.
  *
@@ -164,6 +168,136 @@
         }
 
         return parts.join("|");
+    }
+
+    var TICK_INTERVALS = 5;
+    var UNIT_KEY = "pmaas.chart.temperatureUnit";
+
+    function toFahrenheit(celsius) {
+        return celsius * 9 / 5 + 32;
+    }
+
+    /** The smallest 1, 2 or 5 times a power of ten that is at least step. */
+    function niceStep(step) {
+        if (!(step > 0)) {
+            return 1;
+        }
+
+        var base = Math.pow(10, Math.floor(Math.log(step) / Math.LN10));
+        var multiples = [1, 2, 5, 10];
+
+        for (var i = 0; i < multiples.length; i++) {
+            if (multiples[i] * base >= step * (1 - 1e-9)) {
+                return multiples[i] * base;
+            }
+        }
+
+        return 10 * base;
+    }
+
+    function tidy(value) {
+        return Number(value.toFixed(6));
+    }
+
+    /**
+     * A range for values between min and max that is a whole number of equal, round steps: intervals of them, so that every axis
+     * of a chart can have the same number of grid lines, and each axis's ticks land on them. Null when there are no values.
+     */
+    function niceRange(min, max, intervals) {
+        if (!isFinite(min) || !isFinite(max)) {
+            return null;
+        }
+
+        var span = max - min;
+
+        if (span <= 0) {
+            span = Math.max(Math.abs(max) * 0.1, 1);
+        }
+
+        var step = niceStep(span / intervals);
+        var start = Math.floor(min / step + 1e-9) * step;
+
+        while (start + intervals * step < max - step * 1e-9) {
+            step = niceStep(step * 1.01);
+            start = Math.floor(min / step + 1e-9) * step;
+        }
+
+        return {min: tidy(start), max: tidy(start + intervals * step), step: step};
+    }
+
+    /** The tick positions of a scale whose range is a niceRange: intervals + 1 evenly spaced, ends included. */
+    function tickSplits(scaleMin, scaleMax, intervals) {
+        var splits = [];
+
+        for (var i = 0; i <= intervals; i++) {
+            splits.push(tidy(scaleMin + (scaleMax - scaleMin) * i / intervals));
+        }
+
+        return splits;
+    }
+
+    /**
+     * The model as it is shown: a series described as convert: "temperature" is in degrees Celsius from the server, and is converted
+     * if the unit is "F". Each scale gets a range of TICK_INTERVALS round steps that covers its values, so that the axes, which have
+     * as many ticks as that, have their ticks on the same lines.
+     */
+    function applyUnits(model, unit) {
+        var data = [model.data[0]];
+        var series = [];
+        var bounds = {};
+
+        for (var i = 0; i < model.series.length; i++) {
+            var s = model.series[i];
+            var values = model.data[i + 1];
+            var converted = s.config.convert === "temperature" && unit === "F";
+            var shownValues = values;
+
+            if (converted) {
+                shownValues = values.map(function (v) {
+                    return v === null || v === undefined ? null : toFahrenheit(v);
+                });
+            }
+
+            data.push(shownValues);
+            series.push({config: s.config, unit: converted ? "\u00b0F" : s.unit});
+
+            var scale = s.config.scale || s.config.name;
+
+            for (var v = 0; v < shownValues.length; v++) {
+                var value = shownValues[v];
+
+                if (value === null || value === undefined) {
+                    continue;
+                }
+
+                if (!bounds[scale]) {
+                    bounds[scale] = {min: value, max: value};
+                }
+
+                bounds[scale].min = Math.min(bounds[scale].min, value);
+                bounds[scale].max = Math.max(bounds[scale].max, value);
+            }
+        }
+
+        var ranges = {};
+
+        for (var name in bounds) {
+            if (Object.prototype.hasOwnProperty.call(bounds, name)) {
+                ranges[name] = niceRange(bounds[name].min, bounds[name].max, TICK_INTERVALS);
+            }
+        }
+
+        return {empty: model.empty, data: data, series: series, timeZone: model.timeZone, ranges: ranges};
+    }
+
+    function hasConvertible(seriesConfigs) {
+        for (var i = 0; i < seriesConfigs.length; i++) {
+            if (seriesConfigs[i].convert === "temperature") {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -377,7 +511,9 @@
     }
 
     /** The options uPlot is built with for a model, and the size it has. */
-    function plotOptions(uPlot, model, width, window, hooks) {
+    function plotOptions(uPlot, model, width, window, hooks, holder) {
+        // The model that is current, which a plot that is given new data keeps reading its ranges from.
+        var current = holder || {model: model};
         var series = [{}];
         var axes = [{stroke: "#555", grid: {stroke: "#00000014"}}];
         var scales = {x: {time: true, range: function () {
@@ -401,17 +537,27 @@
             });
 
             if (!scales[scale]) {
-                scales[scale] = {};
+                (function (scaleName) {
+                    scales[scaleName] = {range: function (u, dataMin, dataMax) {
+                        var range = current.model.ranges ? current.model.ranges[scaleName] : null;
+
+                        return range ? [range.min, range.max] : [dataMin === null ? 0 : dataMin, dataMax === null ? 1 : dataMax];
+                    }};
+                })(scale);
                 (function (unit) {
                     axes.push({
                         scale: scale,
                         side: right ? 1 : 3,
                         stroke: s.config.color,
+                        // Only the left axis draws the grid. Both have the same number of ticks, on the same lines.
                         grid: {show: !right, stroke: "#00000014"},
+                        splits: function (u, axisIdx, scaleMin, scaleMax) {
+                            return tickSplits(scaleMin, scaleMax, TICK_INTERVALS);
+                        },
                         size: 56,
                         values: function (u, values) {
                             return values.map(function (v) {
-                                return v === null ? "" : v + unit;
+                                return v === null ? "" : tidy(v) + unit;
                             });
                         }
                     });
@@ -451,8 +597,54 @@
         // The window on the time axis, which the plot reads each time it scales, so that it is one object for as long as the plot lives.
         this.bounds = {fromMs: 0, toMs: 0};
         this.chart = null;
+        // What the plot reads its ranges from, as it is shown (see applyUnits), and the model as the server sent it.
+        this.holder = {model: null};
+        this.raw = null;
+        this.unit = this.readUnit();
         this.build();
     }
+
+    /** The temperature unit this browser shows, "C" unless it chose "F". */
+    DomView.prototype.readUnit = function () {
+        try {
+            return this.env.storage && this.env.storage.getItem(UNIT_KEY) === "F" ? "F" : "C";
+        } catch (error) {
+            return "C";
+        }
+    };
+
+    DomView.prototype.saveUnit = function () {
+        try {
+            if (this.env.storage) {
+                this.env.storage.setItem(UNIT_KEY, this.unit);
+            }
+        } catch (error) {
+            // Kept for as long as the page lives.
+        }
+    };
+
+    /** Switches between degrees Celsius and Fahrenheit, and shows the data that is on the chart again in the new unit. */
+    DomView.prototype.toggleUnit = function () {
+        this.unit = this.unit === "F" ? "C" : "F";
+        this.saveUnit();
+        this.updateUnitButton();
+
+        if (this.raw !== null) {
+            this.showData(this.raw, this.bounds.fromMs, this.bounds.toMs);
+        }
+    };
+
+    DomView.prototype.updateUnitButton = function () {
+        if (!this.unitButton) {
+            return;
+        }
+
+        var other = this.unit === "F" ? "Celsius" : "Fahrenheit";
+
+        this.unitButton.textContent = this.unit === "F" ? "\u00b0F" : "\u00b0C";
+        this.unitButton.setAttribute("title", "Temperatures are in " + (this.unit === "F" ? "Fahrenheit" : "Celsius") + ". Show " + other);
+        this.unitButton.setAttribute("aria-label", "Show temperatures in " + other);
+    };
 
     /** How wide the plot can be: the width of the element it is drawn in, or of the chart if that has none yet. */
     DomView.prototype.width = function () {
@@ -500,6 +692,15 @@
         });
         this.toolbar.appendChild(this.nextButton);
         this.toolbar.appendChild(this.nowButton);
+
+        if (hasConvertible(this.config.series)) {
+            this.unitButton = this.button("", "", function () {
+                self.toggleUnit();
+            });
+            this.unitButton.className += " unit-toggle";
+            this.updateUnitButton();
+            this.toolbar.appendChild(this.unitButton);
+        }
 
         this.label = this.element("div", "chart-window");
         this.message = this.element("div", "chart-message");
@@ -572,6 +773,9 @@
 
     DomView.prototype.showData = function (model, fromMs, toMs) {
         var self = this;
+        this.raw = model;
+        model = applyUnits(model, this.unit);
+
         var shape = plotShape(model);
 
         this.say("", false);
@@ -579,6 +783,7 @@
         this.bounds.fromMs = fromMs;
         this.bounds.toMs = toMs;
         this.model = model;
+        this.holder.model = model;
 
         if (this.plot !== null && this.shape === shape) {
             // The same chart with new data. Setting it scales the time axis again, to the new bounds.
@@ -606,7 +811,7 @@
         };
 
         this.plot = new this.env.global.uPlot(
-            plotOptions(this.env.global.uPlot, model, this.width(), window, hooks), model.data, this.surface);
+            plotOptions(this.env.global.uPlot, model, this.width(), window, hooks, this.holder), model.data, this.surface);
         this.shape = shape;
         this.plot.over.appendChild(this.tooltip);
     };
@@ -748,6 +953,14 @@
         plotModel: plotModel,
         plotShape: plotShape,
         plotOptions: plotOptions,
+        applyUnits: applyUnits,
+        niceStep: niceStep,
+        niceRange: niceRange,
+        tickSplits: tickSplits,
+        toFahrenheit: toFahrenheit,
+        hasConvertible: hasConvertible,
+        TICK_INTERVALS: TICK_INTERVALS,
+        UNIT_KEY: UNIT_KEY,
         formatTime: formatTime,
         formatWindow: formatWindow,
         loadUPlot: loadUPlot,
@@ -768,6 +981,13 @@
                 document: document,
                 global: global,
                 intl: global.Intl,
+                storage: (function () {
+                    try {
+                        return global.localStorage;
+                    } catch (error) {
+                        return null;
+                    }
+                })(),
                 now: function () {
                     return new Date().getTime();
                 },
