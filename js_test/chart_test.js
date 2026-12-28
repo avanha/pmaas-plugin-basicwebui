@@ -1466,6 +1466,60 @@ test("a bit rate has its gaps kept, its ranges in the unit it is shown in, and i
     assert.strictEqual(plain.series[0].unit, "bps");
 });
 
+function bytesModel(received, sent) {
+    return {empty: false, timeZone: null, data: [[1000, 87400, 173800], received, sent], series: [
+        {config: {name: "bytes_in", scale: "bytes", convert: "bytes", style: "bars", side: "left"}, unit: "B"},
+        {config: {name: "bytes_out", scale: "bytes", convert: "bytes", style: "bars", side: "right"}, unit: "B"}]};
+}
+
+test("bytes are shown in the largest unit of 1024 that their scale reaches, the same for both series", function () {
+    var GIB = Math.pow(1024, 3);
+    [[[0, 500, 1023], [1, 2, 3], "B", 1], [[0, 2048, 5], [1, 2, 3], "KiB", 1024], [[0, 3 * 1024 * 1024, 5], [1, 2, 3], "MiB", 1048576],
+     [[0, 5, 6], [1, 2.5 * GIB, 3], "GiB", GIB], [[0, 5, 6], [1, 3 * Math.pow(1024, 4), 3], "TiB", Math.pow(1024, 4)],
+     [[null, null, null], [null, null, null], "B", 1]].forEach(function (c) {
+        var shown = chart.applyUnits(bytesModel(c[0], c[1]), "C", false);
+        assert.strictEqual(shown.series[0].unit, c[2], c[2]);
+        assert.strictEqual(shown.series[1].unit, c[2]);
+        assert.strictEqual(shown.data[1][1], c[0][1] === null ? null : c[0][1] / c[3]);
+    });
+    assert.deepStrictEqual(Object.keys(chart.byteUnits(bytesModel([5, 6, 7], [1, 2, 3]))), ["bytes"]);
+});
+
+test("bars are drawn from zero, so their scale reaches it, and a day is drawn over its middle", function () {
+    var GIB = Math.pow(1024, 3);
+    var shown = chart.applyUnits(bytesModel([40 * GIB, 45 * GIB, 50 * GIB], [41 * GIB, 42 * GIB, 51 * GIB]), "C", false);
+    assert.strictEqual(shown.ranges.bytes.min, 0, "the lowest bar is 40, and the scale starts at zero");
+    assert.ok(shown.ranges.bytes.max >= 51);
+    assert.deepStrictEqual(shown.data[0], [1000, 87400, 173800], "points are as they were unless they are days");
+    var days = chart.applyUnits(bytesModel([1, 2, 3], [1, 2, 3]), "C", false, true);
+    assert.deepStrictEqual(days.data[0], [1000 + 43200, 87400 + 43200, 173800 + 43200]);
+    assert.strictEqual(days.dayBars, true);
+    assert.strictEqual(chart.applyUnits(bytesModel([1, 2, 3], [1, 2, 3]), "C", false).dayBars, false);
+});
+
+test("a bar series is drawn as bars, one on each side of its time, and the others as before", function () {
+    var seen = [];
+    var uPlot = {paths: {bars: function (o) { seen.push(o); return "bars"; }, stepped: function () { return "stepped"; }}};
+    assert.strictEqual(chart.seriesPaths(uPlot, {style: "bars", side: "left"}), "bars");
+    assert.strictEqual(chart.seriesPaths(uPlot, {style: "bars", side: "right"}), "bars");
+    assert.deepStrictEqual(seen.map(function (o) { return o.align; }), [-1, 1]);
+    assert.strictEqual(seen[0].size[0], 0.4, "a bar is two fifths of its day, so a pair is four fifths");
+    assert.strictEqual(chart.seriesPaths(uPlot, {style: "step"}), "stepped");
+    assert.strictEqual(chart.seriesPaths(uPlot, {}), undefined);
+    assert.strictEqual(chart.seriesPaths({paths: {}}, {style: "bars"}), undefined, "an older uPlot draws a line");
+    var o = chart.plotOptions(fakeUPlot(true), chart.plotModel({times: [1, 2], columns: [{name: "bytes_in", values: [1, 2]}]}, [{name: "bytes_in", label: "Received", color: "#1c7ed6", axis: "left", style: "bars", side: "left"}]),
+        640, {from: function () { return 0; }, to: function () { return 1; }}, {});
+    assert.strictEqual(o.series[1].fill, "#1c7ed6", "a bar is filled");
+});
+
+test("a chart of days has the date in its tooltip, and the chart reads it from its element", function () {
+    var text = chart.formatLongDay(Date.UTC(2026, 11, 27, 19), "America/Denver", Intl);
+    assert.strictEqual(text, "Sun, Dec 27, 2026");
+    var config = chart.readConfig(elementWith({"data-url": "/e", "data-series": JSON.stringify(SERIES), "data-day-bars": "true"}));
+    assert.strictEqual(config.dayBars, true);
+    assert.strictEqual(chart.readConfig(elementWith({"data-url": "/e", "data-series": JSON.stringify(SERIES)})).dayBars, false);
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/chart.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");

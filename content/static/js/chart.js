@@ -274,20 +274,23 @@
         return splits;
     }
 
-    // The units of a bit rate, largest first, which are 1000 apart as the speeds of links are.
+    // The units a series can be shown in, largest first, for a rate in bits (1000 apart, as the speeds of links are) and for bytes
+    // (1024 apart, as the netmon cards show them).
     var BIT_RATE_UNITS = [{factor: 1e9, label: "Gbps"}, {factor: 1e6, label: "Mbps"}, {factor: 1e3, label: "Kbps"}, {factor: 1, label: "bps"}];
+    var BYTE_UNITS = [{factor: Math.pow(1024, 4), label: "TiB"}, {factor: Math.pow(1024, 3), label: "GiB"},
+        {factor: Math.pow(1024, 2), label: "MiB"}, {factor: 1024, label: "KiB"}, {factor: 1, label: "B"}];
 
     /**
-     * The unit that the series of a model that are a bit rate (convert: "bits", in bits per second from the server) are shown in, for
-     * each scale: the largest one that the largest value of the scale reaches, so that its axis never starts at a fraction of a unit. A
-     * scale with no values, or only zeros, is in bps.
+     * The unit that the series of a model that are of a kind (convert: "bits", in bits per second from the server, or "bytes") are
+     * shown in, for each scale: the largest one that the largest value of the scale reaches, so that its axis never starts at a fraction
+     * of a unit. A scale with no values, or only zeros, is in the smallest.
      */
-    function bitRateUnits(model) {
+    function scaledUnits(model, kind, units) {
         var highest = {};
         var result = {};
 
         for (var i = 0; i < model.series.length; i++) {
-            if (model.series[i].config.convert !== "bits") {
+            if (model.series[i].config.convert !== kind) {
                 continue;
             }
 
@@ -305,11 +308,11 @@
 
         for (var name in highest) {
             if (Object.prototype.hasOwnProperty.call(highest, name)) {
-                var unit = BIT_RATE_UNITS[BIT_RATE_UNITS.length - 1];
+                var unit = units[units.length - 1];
 
-                for (var u = 0; u < BIT_RATE_UNITS.length; u++) {
-                    if (highest[name] >= BIT_RATE_UNITS[u].factor) {
-                        unit = BIT_RATE_UNITS[u];
+                for (var u = 0; u < units.length; u++) {
+                    if (highest[name] >= units[u].factor) {
+                        unit = units[u];
 
                         break;
                     }
@@ -322,16 +325,35 @@
         return result;
     }
 
+    function bitRateUnits(model) {
+        return scaledUnits(model, "bits", BIT_RATE_UNITS);
+    }
+
+    function byteUnits(model) {
+        return scaledUnits(model, "bytes", BYTE_UNITS);
+    }
+
+    // Half a day, which a bar of a day is moved by so that it is drawn over the day, and not from its start.
+    var HALF_DAY = 12 * 3600;
+
     /**
      * The model as it is shown: a series described as convert: "temperature" is in degrees Celsius from the server, and is converted
      * if the unit is "F", and one described as convert: "bits" is in the unit that suits its scale (see bitRateUnits). Each scale gets a range of TICK_INTERVALS round steps that covers its values, so that the axes, which have
      * as many ticks as that, have their ticks on the same lines.
      */
-    function applyUnits(model, unit, fit) {
+    function applyUnits(model, unit, fit, dayBars) {
         var data = [model.data[0]];
         var series = [];
         var bounds = {};
         var bitUnits = bitRateUnits(model);
+        var sizeUnits = byteUnits(model);
+
+        if (dayBars) {
+            // A point of a day is at the start of the day, and its bar is drawn over the middle of it.
+            data = [model.data[0].map(function (t) {
+                return t + HALF_DAY;
+            })];
+        }
 
         for (var i = 0; i < model.series.length; i++) {
             var s = model.series[i];
@@ -339,7 +361,8 @@
             var converted = s.config.convert === "temperature" && unit === "F";
             var shownValues = values;
             var shownUnit = converted ? "\u00b0F" : s.unit;
-            var bits = s.config.convert === "bits" ? bitUnits[s.config.scale || s.config.name] : null;
+            var bits = s.config.convert === "bits" ? bitUnits[s.config.scale || s.config.name] :
+                (s.config.convert === "bytes" ? sizeUnits[s.config.scale || s.config.name] : null);
 
             if (converted) {
                 shownValues = values.map(function (v) {
@@ -358,6 +381,13 @@
             series.push({config: s.config, unit: shownUnit});
 
             var scale = s.config.scale || s.config.name;
+
+            // A bar is drawn up from zero, so the range of its scale reaches it.
+            if (s.config.style === "bars") {
+                bounds[scale] = bounds[scale] || {min: 0, max: 0};
+                bounds[scale].min = Math.min(bounds[scale].min, 0);
+                bounds[scale].max = Math.max(bounds[scale].max, 0);
+            }
 
             for (var v = 0; v < shownValues.length; v++) {
                 var value = shownValues[v];
@@ -384,7 +414,7 @@
             }
         }
 
-        return {empty: model.empty, data: data, series: series, timeZone: model.timeZone, ranges: ranges, intervals: intervals};
+        return {empty: model.empty, data: data, series: series, timeZone: model.timeZone, ranges: ranges, intervals: intervals, dayBars: !!dayBars};
     }
 
     function hasConvertible(seriesConfigs) {
@@ -669,6 +699,22 @@
         return date.toLocaleString();
     }
 
+    /** A day, as text, in the zone the chart is in or the browser's: "Sat, Dec 27, 2026". The time is any in the day. */
+    function formatLongDay(ms, timeZone, intl) {
+        var date = new Date(ms);
+
+        if (intl && timeZone) {
+            try {
+                return new intl.DateTimeFormat("en-US", {
+                    weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: timeZone}).format(date);
+            } catch (error) {
+                // A zone this browser does not know: fall through to its own.
+            }
+        }
+
+        return date.toLocaleDateString();
+    }
+
     /** "Dec 27, 10:00 AM \u2013 Dec 28, 10:00 AM", with the year when the window is not within this year. */
     function formatWindow(fromMs, toMs, timeZone, intl, nowMs) {
         var thisYear = new Date(nowMs).getFullYear();
@@ -689,6 +735,22 @@
         }
 
         return series.config.label + ": " + (Math.round(value * 10) / 10) + series.unit;
+    }
+
+    /**
+     * How a series is drawn, which is as a line unless it says otherwise: a step holds its value until the next one, as a setpoint does,
+     * and a bar is a bar from zero, on the left of its time or on the right of it (side), so that two series have bars side by side.
+     */
+    function seriesPaths(uPlot, config) {
+        if (config.style === "step" && uPlot.paths && uPlot.paths.stepped) {
+            return uPlot.paths.stepped({align: 1});
+        }
+
+        if (config.style === "bars" && uPlot.paths && uPlot.paths.bars) {
+            return uPlot.paths.bars({size: [0.4, 60], align: config.side === "left" ? -1 : 1});
+        }
+
+        return undefined;
     }
 
     /** The options uPlot is built with for a model, and the size it has. */
@@ -712,9 +774,9 @@
                 scale: scale,
                 stroke: s.config.color,
                 width: 2,
-                fill: s.config.style === "area" ? s.config.color + "26" : undefined,
+                fill: s.config.style === "area" ? s.config.color + "26" : (s.config.style === "bars" ? s.config.color : undefined),
                 // A step holds its value until the next one, as a setpoint does; a dash tells a setting from a measurement.
-                paths: s.config.style === "step" && uPlot.paths && uPlot.paths.stepped ? uPlot.paths.stepped({align: 1}) : undefined,
+                paths: seriesPaths(uPlot, s.config),
                 dash: s.config.dash ? [6, 4] : undefined,
                 points: {show: false},
                 spanGaps: false
@@ -903,7 +965,7 @@
     DomView.prototype.showData = function (model, fromMs, toMs) {
         var self = this;
         this.raw = model;
-        model = applyUnits(model, this.unit, this.config.fitAxes);
+        model = applyUnits(model, this.unit, this.config.fitAxes, this.config.dayBars);
 
         var shape = plotShape(model);
 
@@ -964,7 +1026,10 @@
             return;
         }
 
-        var lines = [formatTime(this.model.data[0][index] * 1000, this.model.timeZone, this.env.intl, true)];
+        var at = this.model.data[0][index];
+        var lines = [this.model.dayBars ?
+            formatLongDay(at * 1000, this.model.timeZone, this.env.intl) :
+            formatTime(at * 1000, this.model.timeZone, this.env.intl, true)];
 
         for (var i = 0; i < this.model.series.length; i++) {
             lines.push(describeSeries(this.model.series[i], this.model.data[i + 1][index]));
@@ -1595,7 +1660,9 @@
         return {
             url: url, defaultRange: element.getAttribute("data-default-range") || "24h", series: series,
             // Whether the number of steps of the axes is the one that leaves the least of the plot empty (see fitIntervals).
-            fitAxes: element.getAttribute("data-fit-axes") === "true"
+            fitAxes: element.getAttribute("data-fit-axes") === "true",
+            // Whether each point is a day, which starts at its time, and is drawn over the middle of it.
+            dayBars: element.getAttribute("data-day-bars") === "true"
         };
     }
 
@@ -1827,6 +1894,9 @@
         TICK_INTERVALS: TICK_INTERVALS,
         fitIntervals: fitIntervals,
         bitRateUnits: bitRateUnits,
+        byteUnits: byteUnits,
+        seriesPaths: seriesPaths,
+        formatLongDay: formatLongDay,
         UNIT_KEY: UNIT_KEY,
         formatTime: formatTime,
         formatWindow: formatWindow,
