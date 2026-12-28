@@ -1380,6 +1380,15 @@ test("a mark with no label is named by the panel, and a window with none says so
     assert.strictEqual(f.view.message.style.display, "block");
 });
 
+test("markers with no text for an empty window say nothing, as that is the default", function () {
+    var f = markersFixture(0, 1000 * 1000, {"data-url": "/x"});
+    assert.strictEqual(f.config.emptyText, "");
+    f.view.show({times: [], columns: []}, {unit: "C", timeZone: null, intl: null, nowMs: 0});
+    assert.strictEqual(f.view.message.style.display, "none");
+    var bar = f.root.children.filter(function (c) { return /marker-bar/.test(c.className); })[0];
+    assert.strictEqual(bar.children.length, 0, "the strip is there, empty");
+});
+
 test("a page's markers are loaded with the window and move with it", function () {
     var markers = fakeElement("div");
     markers.attributes = {"data-url": "/entity/x/data?source=ip_changes"};

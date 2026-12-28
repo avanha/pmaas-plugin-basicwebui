@@ -1624,7 +1624,7 @@
             return {
                 url: url, kind: kind, columns: null, refreshMs: null, convertible: false,
                 markerName: element.getAttribute("data-marker-name") || "Event",
-                emptyText: element.getAttribute("data-empty-text") || "Nothing in this period."
+                emptyText: element.getAttribute("data-empty-text") || ""
             };
         }
 
