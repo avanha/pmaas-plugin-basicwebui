@@ -23,7 +23,7 @@
 }
 
 .pmaas-chart-controls .chart-link {
-    font-size: 0.9rem;
+    font-size: 1rem;
     color: #1c5fb8;
     text-decoration: underline;
     cursor: pointer;
@@ -42,7 +42,7 @@
 
 .pmaas-chart-controls .chart-window {
     color: #666;
-    font-size: 0.8rem;
+    font-size: 0.9rem;
     margin-bottom: 0.25rem;
 }
 
