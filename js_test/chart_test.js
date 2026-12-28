@@ -1346,6 +1346,50 @@ test("a page's strip is loaded with the window and moves with it", function () {
     assert.strictEqual(f.requests.length, 4, "the chart and the strip are loaded again");
 });
 
+function markersFixture(windowFromMs, windowToMs, attributes) {
+    var root = fakeElement("div");
+    root.attributes = attributes || {"data-url": "/entity/x/data?source=ip_changes"};
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var config = chart.readPanelConfig(root, "markers");
+    var view = new chart.PanelView({document: doc, window: {from: function () { return windowFromMs; }, to: function () { return windowToMs; }}}, root, config);
+    return {root: root, view: view, config: config};
+}
+
+test("markers are a mark at each time, at its share of the window, with the label and the time in the title", function () {
+    var f = markersFixture(0, 1000 * 1000, {"data-url": "/entity/x/data?source=ip_changes", "data-marker-name": "IP changed"});
+    assert.strictEqual(f.config.kind, "markers");
+    assert.strictEqual(f.config.convertible, false);
+    f.view.show({times: [100, 500, 2000], columns: [], labels: ["10.0.0.1", "10.0.0.2", "10.0.0.3"]},
+        {unit: "C", timeZone: null, intl: null, nowMs: 0});
+    var bar = f.root.children.filter(function (c) { return /marker-bar/.test(c.className); })[0];
+    assert.deepStrictEqual(bar.children.map(function (c) { return c.className; }), ["marker", "marker"], "the one after the window is left out");
+    assert.deepStrictEqual(bar.children.map(function (c) { return c.style.left; }), ["10%", "50%"]);
+    assert.ok(/^10\.0\.0\.1, /.test(bar.children[0].attributes.title), bar.children[0].attributes.title);
+    assert.strictEqual(f.view.message.style.display, "none");
+});
+
+test("a mark with no label is named by the panel, and a window with none says so and replaces itself", function () {
+    var f = markersFixture(0, 1000 * 1000, {"data-url": "/x", "data-marker-name": "IP changed", "data-empty-text": "No address changes."});
+    f.view.show({times: [100], columns: []}, {unit: "C", timeZone: null, intl: null, nowMs: 0});
+    var bars = function () { return f.root.children.filter(function (c) { return /marker-bar/.test(c.className); }); };
+    assert.ok(/^IP changed, /.test(bars()[0].children[0].attributes.title), bars()[0].children[0].attributes.title);
+    f.view.show({times: [], columns: []}, {unit: "C", timeZone: null, intl: null, nowMs: 0});
+    assert.strictEqual(bars().length, 1, "it replaces itself");
+    assert.strictEqual(bars()[0].children.length, 0);
+    assert.strictEqual(f.view.message.textContent, "No address changes.");
+    assert.strictEqual(f.view.message.style.display, "block");
+});
+
+test("a page's markers are loaded with the window and move with it", function () {
+    var markers = fakeElement("div");
+    markers.attributes = {"data-url": "/entity/x/data?source=ip_changes"};
+    var f = pageFixture({charts: 1, panels: {".pmaas-markers": [markers]}});
+    assert.strictEqual(f.requests.length, 2);
+    assert.ok(f.requests.some(function (r) { return /source=ip_changes&from=/.test(r.url); }));
+    f.started.group.toolbar.previousLink.click();
+    assert.strictEqual(f.requests.length, 4, "the chart and the markers are loaded again");
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/chart.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");

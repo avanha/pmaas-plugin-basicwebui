@@ -1223,6 +1223,8 @@
             this.showTable(answer, ctx);
         } else if (this.config.kind === "strip") {
             this.showStrip(answer, ctx);
+        } else if (this.config.kind === "markers") {
+            this.showMarkers(answer, ctx);
         } else {
             this.showStats(answer, ctx);
         }
@@ -1304,6 +1306,43 @@
         }
 
         this.say(times.length ? "" : "No data in this period.", false);
+    };
+
+    /**
+     * Markers: a mark at each time of the answer, as wide as any other (a few pixels, whatever the window), with the label of the row
+     * and its time in the title. They are for things that happened, such as an address that changed, and not for stretches of time.
+     */
+    PanelView.prototype.showMarkers = function (answer, ctx) {
+        var times = answer && answer.times ? answer.times : [];
+        var labels = answer && answer.labels ? answer.labels : [];
+        var from = this.env.window.from() / 1000;
+        var span = this.env.window.to() / 1000 - from;
+        var bar = makeElement(this.document, "div", "marker-bar");
+        var shown = 0;
+
+        for (var i = 0; i < times.length && span > 0; i++) {
+            if (times[i] < from || times[i] > from + span) {
+                continue;
+            }
+
+            var mark = makeElement(this.document, "div", "marker");
+            var label = labels[i] ? labels[i] : this.config.markerName;
+
+            mark.style.left = ((times[i] - from) / span * 100) + "%";
+            mark.setAttribute("title", label + ", " + formatTime(times[i] * 1000, ctx.timeZone, ctx.intl, false));
+            bar.appendChild(mark);
+            shown++;
+        }
+
+        if (this.strip === undefined || this.strip === null) {
+            this.strip = bar;
+            this.root.appendChild(bar);
+        } else {
+            this.root.replaceChild(bar, this.strip);
+            this.strip = bar;
+        }
+
+        this.say(shown ? "" : this.config.emptyText, false);
     };
 
     PanelView.prototype.showTable = function (answer, ctx) {
@@ -1472,6 +1511,14 @@
             };
         }
 
+        if (kind === "markers") {
+            return {
+                url: url, kind: kind, columns: null, refreshMs: null, convertible: false,
+                markerName: element.getAttribute("data-marker-name") || "Event",
+                emptyText: element.getAttribute("data-empty-text") || "Nothing in this period."
+            };
+        }
+
         if (kind === "table") {
             try {
                 columns = JSON.parse(element.getAttribute("data-columns") || "[]");
@@ -1522,7 +1569,7 @@
     }
 
     /**
-     * Draws every chart on the page, and fills its panels of numbers (class pmaas-stats and pmaas-table), with one set of controls for
+     * Draws every chart on the page, and fills its panels of numbers (class pmaas-stats, pmaas-table, pmaas-strip and pmaas-markers), with one set of controls for
      * them all: in the element with the class pmaas-chart-controls if the page has one, and otherwise before the first. Returns the
      * charts, which have their group as .group.
      */
@@ -1532,6 +1579,7 @@
         var statElements = document.querySelectorAll(".pmaas-stats");
         var tableElements = document.querySelectorAll(".pmaas-table");
         var stripElements = document.querySelectorAll(".pmaas-strip");
+        var markerElements = document.querySelectorAll(".pmaas-markers");
         var charts = [];
         var reason = libraryProblem(env.global);
         var chartParts = [];
@@ -1552,7 +1600,7 @@
             }
         }
 
-        [[statElements, "stats"], [tableElements, "table"], [stripElements, "strip"]].forEach(function (kind) {
+        [[statElements, "stats"], [tableElements, "table"], [stripElements, "strip"], [markerElements, "markers"]].forEach(function (kind) {
             for (var n = 0; n < kind[0].length; n++) {
                 var panelConfig = readPanelConfig(kind[0][n], kind[1]);
 
