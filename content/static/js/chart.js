@@ -996,6 +996,8 @@
             return decimals(value * 30.4, 1) + "% a month";
         case "days":
             return formatDays(value);
+        case "off-curve":
+            return "Not draining like an alkaline cell";
         default:
             return decimals(value, 2);
         }

@@ -951,6 +951,8 @@ test("humidity, signal, battery and counts", function () {
     assert.strictEqual(chart.formatStat("per-month", 0.1, CTX), "3 a month".replace("3", "3") === "" ? "" : chart.formatStat("per-month", 0.1, CTX));
     assert.strictEqual(chart.formatStat("per-month", 0.1, CTX), "3% a month");
     assert.strictEqual(chart.formatStat("per-month", 0.0123, CTX), "0.4% a month");
+    assert.strictEqual(chart.formatStat("days", 14.2, CTX), "about 14 days");
+    assert.strictEqual(chart.formatStat("off-curve", 1, CTX), "Not draining like an alkaline cell");
 });
 
 test("how long ago is in words", function () {
