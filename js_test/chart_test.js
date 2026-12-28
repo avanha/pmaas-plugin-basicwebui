@@ -1281,6 +1281,30 @@ test("a strip is a stretch for each row, as wide as its share of the window, in 
     assert.ok(/^No data, /.test(bar.children[0].attributes.title));
 });
 
+test("a strip names its own states, as a strip of eco mode does", function () {
+    var root = fakeElement("div");
+    root.attributes = {"data-url": "/entity/x/data?source=eco", "data-states": "off,eco", "data-names": "Not eco, Eco"};
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var config = chart.readPanelConfig(root, "strip");
+    assert.deepStrictEqual(config.states, ["off", "eco"]);
+    assert.deepStrictEqual(config.names, ["Not eco", "Eco"]);
+    var view = new chart.PanelView({document: doc, window: {from: function () { return 0; }, to: function () { return 1000 * 1000; }}}, root, config);
+    view.show({times: [0, 400, 700], columns: [{name: "state", values: [0, 1, null]}, {name: "end", values: [400, 700, 1000]}]},
+        {unit: "C", timeZone: null, intl: null, nowMs: 0});
+    var bar = root.children.filter(function (c) { return /strip-bar/.test(c.className); })[0];
+    assert.deepStrictEqual(bar.children.map(function (c) { return c.className; }),
+        ["strip-segment off", "strip-segment eco", "strip-segment nodata"]);
+    assert.ok(/^Eco, /.test(bar.children[1].attributes.title), bar.children[1].attributes.title);
+    assert.ok(/^Not eco, /.test(bar.children[0].attributes.title), bar.children[0].attributes.title);
+
+    // Without them it is the HVAC's.
+    var plain = fakeElement("div");
+    plain.attributes = {"data-url": "/entity/x/data?source=state"};
+    var defaults = chart.readPanelConfig(plain, "strip");
+    assert.deepStrictEqual(defaults.states, ["off", "heating", "cooling"]);
+    assert.deepStrictEqual(defaults.names, ["Off", "Heating", "Cooling"]);
+});
+
 test("a strip is clipped to the window, and shown again it replaces itself", function () {
     var f = stripFixture(100 * 1000, 200 * 1000);
     var ctx = {unit: "C", timeZone: null, intl: null, nowMs: 0};

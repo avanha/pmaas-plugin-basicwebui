@@ -1206,8 +1206,18 @@
         }
     };
 
+    // What a strip shows for each state number, as the class of its stretch and as the name in its title, unless the strip says what it
+    // shows (data-states and data-names, each a list with a comma between): the HVAC's state is off, heating and cooling.
     var STRIP_STATES = ["off", "heating", "cooling"];
     var STRIP_NAMES = ["Off", "Heating", "Cooling"];
+
+    function listOf(value, fallback) {
+        if (!value) {
+            return fallback;
+        }
+
+        return value.split(",").map(function (item) { return item.replace(/^\s+|\s+$/g, ""); });
+    }
 
     /**
      * A strip of what a thermostat's HVAC was doing: a stretch for each row of the answer (its start, its end in the column "end",
@@ -1218,6 +1228,8 @@
         var from = this.env.window.from() / 1000;
         var span = this.env.window.to() / 1000 - from;
         var bar = makeElement(this.document, "div", "strip-bar");
+        var states = this.config.states || STRIP_STATES;
+        var names = this.config.names || STRIP_NAMES;
 
         for (var i = 0; i < times.length && span > 0; i++) {
             var start = Math.max(times[i], from);
@@ -1228,10 +1240,10 @@
                 continue;
             }
 
-            var piece = makeElement(this.document, "div", "strip-segment " + (state === null ? "nodata" : STRIP_STATES[state] || "off"));
+            var piece = makeElement(this.document, "div", "strip-segment " + (state === null ? "nodata" : states[state] || states[0]));
 
             piece.style.width = ((end - start) / span * 100) + "%";
-            piece.setAttribute("title", (state === null ? "No data" : STRIP_NAMES[state] || "Off") + ", " +
+            piece.setAttribute("title", (state === null ? "No data" : names[state] || names[0]) + ", " +
                 formatTime(start * 1000, ctx.timeZone, ctx.intl, false) + " to " + formatTime(end * 1000, ctx.timeZone, ctx.intl, false) +
                 " (" + formatDuration(end - start) + ")");
             bar.appendChild(piece);
@@ -1407,7 +1419,11 @@
         }
 
         if (kind === "strip") {
-            return {url: url, kind: kind, columns: null, refreshMs: null, convertible: false};
+            return {
+                url: url, kind: kind, columns: null, refreshMs: null, convertible: false,
+                states: listOf(element.getAttribute("data-states"), STRIP_STATES),
+                names: listOf(element.getAttribute("data-names"), STRIP_NAMES)
+            };
         }
 
         if (kind === "table") {
