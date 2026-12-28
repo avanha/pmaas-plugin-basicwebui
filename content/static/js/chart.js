@@ -274,21 +274,72 @@
         return splits;
     }
 
+    // The units of a bit rate, largest first, which are 1000 apart as the speeds of links are.
+    var BIT_RATE_UNITS = [{factor: 1e9, label: "Gbps"}, {factor: 1e6, label: "Mbps"}, {factor: 1e3, label: "Kbps"}, {factor: 1, label: "bps"}];
+
+    /**
+     * The unit that the series of a model that are a bit rate (convert: "bits", in bits per second from the server) are shown in, for
+     * each scale: the largest one that the largest value of the scale reaches, so that its axis never starts at a fraction of a unit. A
+     * scale with no values, or only zeros, is in bps.
+     */
+    function bitRateUnits(model) {
+        var highest = {};
+        var result = {};
+
+        for (var i = 0; i < model.series.length; i++) {
+            if (model.series[i].config.convert !== "bits") {
+                continue;
+            }
+
+            var scale = model.series[i].config.scale || model.series[i].config.name;
+            var values = model.data[i + 1];
+
+            highest[scale] = highest[scale] || 0;
+
+            for (var v = 0; v < values.length; v++) {
+                if (values[v] !== null && values[v] !== undefined && Math.abs(values[v]) > highest[scale]) {
+                    highest[scale] = Math.abs(values[v]);
+                }
+            }
+        }
+
+        for (var name in highest) {
+            if (Object.prototype.hasOwnProperty.call(highest, name)) {
+                var unit = BIT_RATE_UNITS[BIT_RATE_UNITS.length - 1];
+
+                for (var u = 0; u < BIT_RATE_UNITS.length; u++) {
+                    if (highest[name] >= BIT_RATE_UNITS[u].factor) {
+                        unit = BIT_RATE_UNITS[u];
+
+                        break;
+                    }
+                }
+
+                result[name] = unit;
+            }
+        }
+
+        return result;
+    }
+
     /**
      * The model as it is shown: a series described as convert: "temperature" is in degrees Celsius from the server, and is converted
-     * if the unit is "F". Each scale gets a range of TICK_INTERVALS round steps that covers its values, so that the axes, which have
+     * if the unit is "F", and one described as convert: "bits" is in the unit that suits its scale (see bitRateUnits). Each scale gets a range of TICK_INTERVALS round steps that covers its values, so that the axes, which have
      * as many ticks as that, have their ticks on the same lines.
      */
     function applyUnits(model, unit, fit) {
         var data = [model.data[0]];
         var series = [];
         var bounds = {};
+        var bitUnits = bitRateUnits(model);
 
         for (var i = 0; i < model.series.length; i++) {
             var s = model.series[i];
             var values = model.data[i + 1];
             var converted = s.config.convert === "temperature" && unit === "F";
             var shownValues = values;
+            var shownUnit = converted ? "\u00b0F" : s.unit;
+            var bits = s.config.convert === "bits" ? bitUnits[s.config.scale || s.config.name] : null;
 
             if (converted) {
                 shownValues = values.map(function (v) {
@@ -296,8 +347,15 @@
                 });
             }
 
+            if (bits) {
+                shownValues = values.map(function (v) {
+                    return v === null || v === undefined ? null : v / bits.factor;
+                });
+                shownUnit = bits.label;
+            }
+
             data.push(shownValues);
-            series.push({config: s.config, unit: converted ? "\u00b0F" : s.unit});
+            series.push({config: s.config, unit: shownUnit});
 
             var scale = s.config.scale || s.config.name;
 
@@ -1768,6 +1826,7 @@
         hasConvertible: hasConvertible,
         TICK_INTERVALS: TICK_INTERVALS,
         fitIntervals: fitIntervals,
+        bitRateUnits: bitRateUnits,
         UNIT_KEY: UNIT_KEY,
         formatTime: formatTime,
         formatWindow: formatWindow,

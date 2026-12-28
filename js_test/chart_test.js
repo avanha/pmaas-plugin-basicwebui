@@ -1419,6 +1419,44 @@ test("a model is given the fitted number of steps only by a chart that asks for 
     assert.strictEqual(chart.readConfig(elementWith({"data-url": "/e", "data-series": JSON.stringify(SERIES)})).fitAxes, false);
 });
 
+function bitsModel(a, b) {
+    return {empty: false, timeZone: null, data: [[1, 2, 3], a, b], series: [
+        {config: {name: "rate_in", scale: "rate", convert: "bits"}, unit: "bps"},
+        {config: {name: "rate_out", scale: "rate", convert: "bits"}, unit: "bps"}]};
+}
+
+test("a bit rate is shown in the largest unit that its scale reaches, the same for every series of the scale", function () {
+    var cases = [
+        [[0, 0, 0], [null, null, null], "bps", 1],
+        [[0, 500, 999], [10, 20, 30], "bps", 1],
+        [[0, 1000, 20000], [5, 6, 7], "Kbps", 1e3],
+        [[0, 999999, 5], [5, 6, 7], "Kbps", 1e3],
+        [[0, 1e6, 5], [5, 6, 7], "Mbps", 1e6],
+        [[0, 50e6, 5], [5, 6, 7], "Mbps", 1e6],
+        [[0, 20, 5], [5, 2.5e9, 7], "Gbps", 1e9]
+    ];
+
+    cases.forEach(function (c) {
+        var shown = chart.applyUnits(bitsModel(c[0], c[1]), "C", false);
+        assert.strictEqual(shown.series[0].unit, c[2], c[2]);
+        assert.strictEqual(shown.series[1].unit, c[2], "the other series of the scale has the same unit");
+        assert.strictEqual(shown.data[1][2], c[0][2] / c[3]);
+    });
+});
+
+test("a bit rate has its gaps kept, its ranges in the unit it is shown in, and its unit in the shape of the plot", function () {
+    var shown = chart.applyUnits(bitsModel([0, 30e6, null], [10e6, 51e6, 20e6]), "C", true);
+    assert.strictEqual(shown.data[1][2], null);
+    assert.strictEqual(shown.data[2][1], 51);
+    assert.strictEqual(shown.ranges.rate.max, 60, "round steps of the unit, fitted: 6 steps of 10");
+    var quiet = chart.applyUnits(bitsModel([0, 30e3, null], [10e3, 51e3, 20e3]), "C", true);
+    assert.notStrictEqual(chart.plotShape(shown), chart.plotShape(quiet), "a plot is built again when the unit changes");
+    // A series that is not marked as a bit rate is left as it is.
+    var plain = chart.applyUnits({empty: false, timeZone: null, data: [[1], [5e6]], series: [{config: {name: "x", scale: "x"}, unit: "bps"}]}, "C", false);
+    assert.strictEqual(plain.data[1][0], 5e6);
+    assert.strictEqual(plain.series[0].unit, "bps");
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/chart.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");
