@@ -942,6 +942,20 @@
         return Math.floor(minutes / 60) + " h " + (minutes % 60) + " m";
     }
 
+    /** A number of bytes in units of 1024, as the netmon cards show them: "512 B", "1.5 KiB", "3.2 GiB". */
+    function formatBytes(bytes) {
+        var units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+        var exponent = 0;
+        var scaled = bytes;
+
+        while (scaled >= 1024 && exponent < units.length - 1) {
+            scaled /= 1024;
+            exponent++;
+        }
+
+        return (exponent === 0 ? String(Math.round(scaled)) : scaled.toFixed(1)) + " " + units[exponent];
+    }
+
     /** An uptime as days, hours and minutes, the two largest that are not zero: "12 d 3 h", "5 h 20 m", "40 m". */
     function formatUptime(seconds) {
         var days = Math.floor(seconds / 86400);
@@ -1017,6 +1031,8 @@
             return decimals(value, value < 10 ? 2 : 0) + " ms";
         case "reachability":
             return value === 1 ? "Up" : value === 2 ? "Down" : "Unknown";
+        case "bytes":
+            return formatBytes(value);
         case "uptime":
             return formatUptime(value);
         case "no-estimate":
