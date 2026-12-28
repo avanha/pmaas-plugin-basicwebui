@@ -1213,6 +1213,91 @@ test("the panels still work where the chart library does not", function () {
     assert.ok(/does not run in this browser/.test(message.textContent));
 });
 
+// --- thermostats: durations, states, setpoints and the strip ---
+
+test("a length of time is hours and minutes", function () {
+    assert.strictEqual(chart.formatDuration(0), "0 m");
+    assert.strictEqual(chart.formatDuration(44 * 60 + 20), "44 m");
+    assert.strictEqual(chart.formatDuration(3 * 3600 + 12 * 60), "3 h 12 m");
+    assert.strictEqual(chart.formatDuration(26 * 3600), "26 h 0 m");
+    assert.strictEqual(chart.formatStat("duration", 3600, CTX), "1 h 0 m");
+});
+
+test("what the system is doing and whether it is reachable are words", function () {
+    assert.strictEqual(chart.formatStat("hvac", 0, CTX), "Off");
+    assert.strictEqual(chart.formatStat("hvac", 1, CTX), "Heating");
+    assert.strictEqual(chart.formatStat("hvac", 2, CTX), "Cooling");
+    assert.strictEqual(chart.formatStat("connectivity", 1, CTX), "Online");
+    assert.strictEqual(chart.formatStat("connectivity", 2, CTX), "Offline");
+    assert.strictEqual(chart.formatStat("connectivity", 0, CTX), "Unknown");
+});
+
+test("a setpoint is a dashed step line on the scale it names, and a step needs uPlot's stepped paths", function () {
+    var series = [{name: "temperature", label: "T", color: "#1c7ed6", axis: "left", convert: "temperature"},
+        {name: "heat_setpoint", label: "Heat", color: "#e03131", axis: "left", scale: "temperature", style: "step", dash: true}];
+    var stepped = function (opts) { return {stepped: opts}; };
+    var u = fakeUPlot(true);
+    u.paths = {stepped: stepped};
+    var o = chart.plotOptions(u, chart.plotModel({times: [1, 2], columns: [{name: "temperature", values: [20, 21]}, {name: "heat_setpoint", values: [19, 19]}]}, series),
+        640, {from: function () { return 0; }, to: function () { return 1; }}, {});
+    assert.deepStrictEqual(o.series[2].paths, {stepped: {align: 1}});
+    assert.deepStrictEqual(o.series[2].dash, [6, 4]);
+    assert.strictEqual(o.series[2].scale, "temperature");
+    assert.strictEqual(o.series[1].paths, undefined);
+    assert.strictEqual(o.series[1].dash, undefined);
+    var plain = chart.plotOptions(fakeUPlot(true), chart.plotModel({times: [1, 2], columns: [{name: "temperature", values: [20, 21]}, {name: "heat_setpoint", values: [19, 19]}]}, series),
+        640, {from: function () { return 0; }, to: function () { return 1; }}, {});
+    assert.strictEqual(plain.series[2].paths, undefined, "an older uPlot draws it as a line");
+    assert.strictEqual(o.axes.length, 2, "the setpoint shares the temperature's axis");
+});
+
+function stripFixture(windowFromMs, windowToMs) {
+    var root = fakeElement("div");
+    root.attributes = {"data-url": "/entity/x/data?source=state"};
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var config = chart.readPanelConfig(root, "strip");
+    var view = new chart.PanelView({document: doc, window: {from: function () { return windowFromMs; }, to: function () { return windowToMs; }}}, root, config);
+    return {root: root, view: view, config: config};
+}
+
+test("a strip is a stretch for each row, as wide as its share of the window, in the color of its state", function () {
+    var f = stripFixture(0, 1000 * 1000);
+    assert.strictEqual(f.config.kind, "strip");
+    assert.strictEqual(f.config.convertible, false);
+    f.view.show({times: [0, 250, 600, 900], columns: [{name: "state", values: [null, 1, 2, 0]}, {name: "end", values: [250, 600, 900, 1000]}]},
+        {unit: "C", timeZone: null, intl: null, nowMs: 0});
+    var bar = f.root.children.filter(function (c) { return /strip-bar/.test(c.className); })[0];
+    var classes = bar.children.map(function (c) { return c.className; });
+    assert.deepStrictEqual(classes, ["strip-segment nodata", "strip-segment heating", "strip-segment cooling", "strip-segment off"]);
+    assert.deepStrictEqual(bar.children.map(function (c) { return c.style.width; }), ["25%", "35%", "30%", "10%"]);
+    assert.ok(/^Heating, .* to .* \(6 m\)$/.test(bar.children[1].attributes.title), bar.children[1].attributes.title);
+    assert.ok(/^No data, /.test(bar.children[0].attributes.title));
+});
+
+test("a strip is clipped to the window, and shown again it replaces itself", function () {
+    var f = stripFixture(100 * 1000, 200 * 1000);
+    var ctx = {unit: "C", timeZone: null, intl: null, nowMs: 0};
+    f.view.show({times: [0, 150], columns: [{name: "state", values: [1, 2]}, {name: "end", values: [150, 400]}]}, ctx);
+    var bars = function () { return f.root.children.filter(function (c) { return /strip-bar/.test(c.className); }); };
+    assert.deepStrictEqual(bars()[0].children.map(function (c) { return c.style.width; }), ["50%", "50%"]);
+    f.view.show({times: [100], columns: [{name: "state", values: [0]}, {name: "end", values: [200]}]}, ctx);
+    assert.strictEqual(bars().length, 1);
+    assert.strictEqual(bars()[0].children.length, 1);
+    f.view.show({times: [], columns: []}, ctx);
+    var message = f.root.children.filter(function (c) { return /chart-message/.test(c.className); })[0];
+    assert.strictEqual(message.textContent, "No data in this period.");
+});
+
+test("a page's strip is loaded with the window and moves with it", function () {
+    var strip = fakeElement("div");
+    strip.attributes = {"data-url": "/entity/x/data?source=state"};
+    var f = pageFixture({charts: 1, panels: {".pmaas-strip": [strip]}});
+    assert.strictEqual(f.requests.length, 2);
+    assert.ok(f.requests.some(function (r) { return /source=state&from=/.test(r.url); }));
+    f.started.group.toolbar.previousLink.click();
+    assert.strictEqual(f.requests.length, 4, "the chart and the strip are loaded again");
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/chart.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");

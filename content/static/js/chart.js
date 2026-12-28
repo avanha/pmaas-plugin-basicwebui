@@ -608,6 +608,9 @@
                 stroke: s.config.color,
                 width: 2,
                 fill: s.config.style === "area" ? s.config.color + "26" : undefined,
+                // A step holds its value until the next one, as a setpoint does; a dash tells a setting from a measurement.
+                paths: s.config.style === "step" && uPlot.paths && uPlot.paths.stepped ? uPlot.paths.stepped({align: 1}) : undefined,
+                dash: s.config.dash ? [6, 4] : undefined,
                 points: {show: false},
                 spanGaps: false
             });
@@ -928,6 +931,17 @@
         return Math.round(hours / 24) + " days ago";
     }
 
+    /** A length of time in seconds as hours and minutes: "3 h 12 m", "45 m", "0 m". Days are hours, since it is a total of running time. */
+    function formatDuration(seconds) {
+        var minutes = Math.round(seconds / 60);
+
+        if (minutes < 60) {
+            return minutes + " m";
+        }
+
+        return Math.floor(minutes / 60) + " h " + (minutes % 60) + " m";
+    }
+
     /** A span of days as a person would say it, roughly: "about 40 days", "about 8 months", "about 2.5 years". */
     function formatDays(days) {
         if (days < 60) {
@@ -968,6 +982,12 @@
             return formatAgo(Math.max((ctx.nowMs - value * 1000) / 1000, 0));
         case "datetime-ago":
             return formatTime(value * 1000, ctx.timeZone, ctx.intl, false) + " (" + formatAgo(Math.max((ctx.nowMs - value * 1000) / 1000, 0)) + ")";
+        case "duration":
+            return formatDuration(value);
+        case "hvac":
+            return value === 1 ? "Heating" : value === 2 ? "Cooling" : "Off";
+        case "connectivity":
+            return value === 1 ? "Online" : value === 2 ? "Offline" : "Unknown";
         case "per-month":
             return decimals(value * 30.4, 1) + "% a month";
         case "days":
@@ -1129,6 +1149,7 @@
         this.root.appendChild(this.message);
         this.table = null;
         this.body = null;
+        this.strip = null;
     }
 
     PanelView.prototype.busy = function (isBusy) {
@@ -1150,6 +1171,8 @@
 
         if (this.config.kind === "table") {
             this.showTable(answer, ctx);
+        } else if (this.config.kind === "strip") {
+            this.showStrip(answer, ctx);
         } else {
             this.showStats(answer, ctx);
         }
@@ -1177,6 +1200,48 @@
 
             blocks[i].setAttribute("data-empty", any ? "false" : "true");
         }
+    };
+
+    var STRIP_STATES = ["off", "heating", "cooling"];
+    var STRIP_NAMES = ["Off", "Heating", "Cooling"];
+
+    /**
+     * A strip of what a thermostat's HVAC was doing: a stretch for each row of the answer (its start, its end in the column "end",
+     * and its state in the column "state", empty for no data), as wide as its share of the window.
+     */
+    PanelView.prototype.showStrip = function (answer, ctx) {
+        var times = answer && answer.times ? answer.times : [];
+        var from = this.env.window.from() / 1000;
+        var span = this.env.window.to() / 1000 - from;
+        var bar = makeElement(this.document, "div", "strip-bar");
+
+        for (var i = 0; i < times.length && span > 0; i++) {
+            var start = Math.max(times[i], from);
+            var end = Math.min(valueAt(answer, "end", i) === null ? times[i] : valueAt(answer, "end", i), from + span);
+            var state = valueAt(answer, "state", i);
+
+            if (!(end > start)) {
+                continue;
+            }
+
+            var piece = makeElement(this.document, "div", "strip-segment " + (state === null ? "nodata" : STRIP_STATES[state] || "off"));
+
+            piece.style.width = ((end - start) / span * 100) + "%";
+            piece.setAttribute("title", (state === null ? "No data" : STRIP_NAMES[state] || "Off") + ", " +
+                formatTime(start * 1000, ctx.timeZone, ctx.intl, false) + " to " + formatTime(end * 1000, ctx.timeZone, ctx.intl, false) +
+                " (" + formatDuration(end - start) + ")");
+            bar.appendChild(piece);
+        }
+
+        if (this.strip === undefined || this.strip === null) {
+            this.strip = bar;
+            this.root.appendChild(bar);
+        } else {
+            this.root.replaceChild(bar, this.strip);
+            this.strip = bar;
+        }
+
+        this.say(times.length ? "" : "No data in this period.", false);
     };
 
     PanelView.prototype.showTable = function (answer, ctx) {
@@ -1337,6 +1402,10 @@
             return null;
         }
 
+        if (kind === "strip") {
+            return {url: url, kind: kind, columns: null, refreshMs: null, convertible: false};
+        }
+
         if (kind === "table") {
             try {
                 columns = JSON.parse(element.getAttribute("data-columns") || "[]");
@@ -1396,6 +1465,7 @@
         var chartElements = document.querySelectorAll(".pmaas-chart");
         var statElements = document.querySelectorAll(".pmaas-stats");
         var tableElements = document.querySelectorAll(".pmaas-table");
+        var stripElements = document.querySelectorAll(".pmaas-strip");
         var charts = [];
         var reason = libraryProblem(env.global);
         var chartParts = [];
@@ -1416,7 +1486,7 @@
             }
         }
 
-        [[statElements, "stats"], [tableElements, "table"]].forEach(function (kind) {
+        [[statElements, "stats"], [tableElements, "table"], [stripElements, "strip"]].forEach(function (kind) {
             for (var n = 0; n < kind[0].length; n++) {
                 var panelConfig = readPanelConfig(kind[0][n], kind[1]);
 
@@ -1480,7 +1550,7 @@
                 request: env.request,
                 window: group.window,
                 config: part.config,
-                view: new PanelView(env, part.element, part.config),
+                view: new PanelView({document: env.document, window: group.window}, part.element, part.config),
                 now: env.now,
                 intl: env.intl,
                 setTimer: env.setTimer,
@@ -1543,6 +1613,7 @@
         formatStat: formatStat,
         formatAgo: formatAgo,
         formatDays: formatDays,
+        formatDuration: formatDuration,
         formatDay: formatDay,
         formatClock: formatClock,
         firstValue: firstValue,
