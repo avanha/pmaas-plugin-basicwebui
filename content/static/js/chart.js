@@ -942,6 +942,23 @@
         return Math.floor(minutes / 60) + " h " + (minutes % 60) + " m";
     }
 
+    /** An uptime as days, hours and minutes, the two largest that are not zero: "12 d 3 h", "5 h 20 m", "40 m". */
+    function formatUptime(seconds) {
+        var days = Math.floor(seconds / 86400);
+        var hours = Math.floor((seconds % 86400) / 3600);
+        var minutes = Math.floor((seconds % 3600) / 60);
+
+        if (days > 0) {
+            return days + " d " + hours + " h";
+        }
+
+        if (hours > 0) {
+            return hours + " h " + minutes + " m";
+        }
+
+        return minutes + " m";
+    }
+
     /** A span of days as a person would say it, roughly: "about 40 days", "about 8 months", "about 2.5 years". */
     function formatDays(days) {
         if (days < 60) {
@@ -996,6 +1013,12 @@
             return decimals(value * 30.4, 1) + "% a month";
         case "days":
             return formatDays(value);
+        case "milliseconds":
+            return decimals(value, value < 10 ? 2 : 0) + " ms";
+        case "reachability":
+            return value === 1 ? "Up" : value === 2 ? "Down" : "Unknown";
+        case "uptime":
+            return formatUptime(value);
         case "no-estimate":
             return value === 1 ? "No estimate: not draining like an alkaline cell" : value === 2 ? "No estimate: not enough history" : "No estimate";
         default:

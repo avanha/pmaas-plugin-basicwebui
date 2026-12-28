@@ -955,6 +955,14 @@ test("humidity, signal, battery and counts", function () {
     assert.strictEqual(chart.formatStat("no-estimate", 1, CTX), "No estimate: not draining like an alkaline cell");
     assert.strictEqual(chart.formatStat("no-estimate", 2, CTX), "No estimate: not enough history");
     assert.strictEqual(chart.formatStat("no-estimate", 9, CTX), "No estimate");
+    assert.strictEqual(chart.formatStat("milliseconds", 2.456, CTX), "2.46 ms");
+    assert.strictEqual(chart.formatStat("milliseconds", 31.4, CTX), "31 ms");
+    assert.strictEqual(chart.formatStat("reachability", 1, CTX), "Up");
+    assert.strictEqual(chart.formatStat("reachability", 2, CTX), "Down");
+    assert.strictEqual(chart.formatStat("reachability", 0, CTX), "Unknown");
+    assert.strictEqual(chart.formatStat("uptime", 12 * 86400 + 3 * 3600 + 59, CTX), "12 d 3 h");
+    assert.strictEqual(chart.formatStat("uptime", 5 * 3600 + 20 * 60, CTX), "5 h 20 m");
+    assert.strictEqual(chart.formatStat("uptime", 40 * 60, CTX), "40 m");
 });
 
 test("how long ago is in words", function () {
