@@ -850,12 +850,13 @@ function pageFixture(opts) {
     var requests = [];
     var parent = fakeElement("div");
     var charts = [];
-    for (var i = 0; i < (opts.charts || 2); i++) {
+    for (var i = 0; i < (opts.charts === undefined ? 2 : opts.charts); i++) {
         var element = fakeElement("div");
         element.attributes = {"data-url": "/entity/x/data?source=s" + i, "data-series": JSON.stringify(opts.series || CONVERT_SERIES), "data-default-range": "7d"};
         parent.appendChild(element);
         charts.push(element);
     }
+    (opts.extraCharts || []).forEach(function (element) { charts.push(element); });
     var controls = opts.controls ? fakeElement("div") : null;
     var doc = {
         createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
@@ -1518,6 +1519,92 @@ test("a chart of days has the date in its tooltip, and the chart reads it from i
     var config = chart.readConfig(elementWith({"data-url": "/e", "data-series": JSON.stringify(SERIES), "data-day-bars": "true"}));
     assert.strictEqual(config.dayBars, true);
     assert.strictEqual(chart.readConfig(elementWith({"data-url": "/e", "data-series": JSON.stringify(SERIES)})).dayBars, false);
+});
+
+function switchFixture(maxDays) {
+    var shortSide = fakeElement("div");
+    var longSide = fakeElement("div");
+    shortSide.attributes = {"data-view": "short"};
+    longSide.attributes = {"data-view": "long"};
+    var table = fakeElement("div");
+    table.attributes = {"data-url": "/entity/x/data?source=daily", "data-columns": JSON.stringify([{name: "time", label: "Day", format: "day"}])};
+    shortSide.appendChild(table);
+    var bars = fakeElement("div");
+    bars.attributes = {"data-url": "/entity/x/data?source=daily", "data-series": JSON.stringify(CONVERT_SERIES), "data-default-range": "24h"};
+    longSide.appendChild(bars);
+    var holder = fakeElement("div");
+    holder.className = "pmaas-switch";
+    holder.attributes = {"data-max-days": String(maxDays)};
+    holder.appendChild(shortSide);
+    holder.appendChild(longSide);
+    var f = pageFixture({charts: 0, panels: {".pmaas-switch": [holder], ".pmaas-table": [table]}, extraCharts: [bars]});
+    f.shortSide = shortSide;
+    f.longSide = longSide;
+    return f;
+}
+
+test("a switch shows the table for a window of a day or two, and the chart for a longer one, and loads only what it shows", function () {
+    var f = switchFixture(3);
+    assert.strictEqual(f.shortSide.style.display, "", "24 hours shows the table");
+    assert.strictEqual(f.longSide.style.display, "none");
+    assert.strictEqual(f.requests.length, 1, "only the table is loaded");
+    assert.ok(/source=daily&from=/.test(f.requests[0].url));
+    var group = f.started.group;
+    group.selectRange("7d");
+    assert.strictEqual(f.shortSide.style.display, "none", "7 days shows the chart");
+    assert.strictEqual(f.longSide.style.display, "");
+    assert.strictEqual(f.requests.length, 2, "and loads only the chart");
+    group.selectRange("24h");
+    assert.strictEqual(f.shortSide.style.display, "");
+    assert.strictEqual(f.longSide.style.display, "none");
+    assert.strictEqual(f.requests.length, 3);
+});
+
+test("a window of exactly the most days is still the short side", function () {
+    var f = switchFixture(7);
+    f.started.group.selectRange("7d");
+    assert.strictEqual(f.shortSide.style.display, "");
+    assert.strictEqual(f.longSide.style.display, "none");
+});
+
+function slotFixture(valuesByName, config) {
+    var times = [0, 86400];
+    var model = {data: [times], series: [], timeZone: null};
+    Object.keys(valuesByName).forEach(function (name) {
+        model.series.push({config: {name: name}, unit: ""});
+        model.data.push(valuesByName[name]);
+    });
+    var u = {valToPos: function (v, scale) { return scale === "x" ? v / 86400 * 100 : 200 - v; }};
+    var calls = [];
+    var path = {rect: function (x, y, w, h) { calls.push(["rect", x, y, w, h]); }, moveTo: function (x, y) { calls.push(["moveTo", x, y]); },
+        lineTo: function (x, y) { calls.push(["lineTo", x, y]); }};
+    var paths = chart.seriesPaths({}, config, {model: model}, function () { return path; });
+    var index = Object.keys(valuesByName).indexOf(config.name) + 1;
+    return {result: paths(u, index, 0, 1), calls: calls};
+}
+
+test("a bar in a slot of the day is drawn from zero across its share of the day, and a range from its lowest to its highest", function () {
+    var bar = slotFixture({heating: [10, null]}, {name: "heating", style: "bars", slot: 2, slots: 4, scale: "percent"});
+    // A day is 100 px wide and four fifths of it is shared by 4 slots of 20: the third starts at the middle of the day, 0 here, and a
+    // bar is nine tenths of its slot, in the middle of it. A value of 10 is 10 px above zero, which is at 200.
+    assert.deepStrictEqual(bar.calls, [["rect", 1, 190, 18, 10]]);
+    assert.ok(bar.result.fill && bar.result.stroke);
+    var range = slotFixture({low: [5, 6], high: [15, null]}, {name: "high", style: "range", low: "low", slot: 0, slots: 4});
+    assert.deepStrictEqual(range.calls, [["rect", -39, 185, 18, 10]], "from 5 to 15, in the first slot, and none where there is no value");
+});
+
+test("a tick is a line across its slot at the value, hidden series draw nothing, and a note is in the tooltip", function () {
+    var tick = slotFixture({avg: [10, 20]}, {name: "avg", style: "tick", slot: 0, slots: 2});
+    assert.deepStrictEqual(tick.calls.slice(0, 2), [["moveTo", -38, 190], ["lineTo", -2, 190]]);
+    assert.strictEqual(tick.result.fill, null);
+    assert.strictEqual(chart.seriesPaths({}, {style: "hidden"}, {model: null})(), null);
+    var model = chart.plotModel({times: [1, 2], columns: [{name: "heating_pct", unit: "%", values: [22, 0]}, {name: "heating_seconds", unit: "s", values: [18720, 0]}]},
+        [{name: "heating_pct", label: "Heating", scale: "percent", note: {column: "heating_seconds", format: "duration"}}]);
+    assert.strictEqual(chart.describeSeries(model.series[0], 22, 0), "Heating: 22% (5 h 12 m)");
+    assert.strictEqual(chart.describeSeries(model.series[0], 0, 1), "Heating: 0% (0 m)");
+    assert.strictEqual(chart.describeSeries({config: {label: "x"}, unit: "u", note: null}, 3, 0), "x: 3u");
+    var plain = chart.plotModel({times: [1], columns: [{name: "a", values: [1]}]}, [{name: "a", label: "A", note: {column: "missing", format: "duration"}}]);
+    assert.strictEqual(plain.series[0].note, null, "no such column, no note");
 });
 
 test("the script is plain ES5", function () {

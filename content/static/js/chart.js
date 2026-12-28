@@ -118,6 +118,24 @@
     }
 
     /**
+     * The values of the column that a series gives in its tooltip as well (note: {column, format}), such as the time that a bar of a
+     * share of the day was for, or null if it has none or the answer has no such column.
+     */
+    function noteValues(config, columns, count) {
+        if (!config.note || !config.note.column) {
+            return null;
+        }
+
+        for (var c = 0; c < columns.length; c++) {
+            if (columns[c].name === config.note.column && columns[c].values && columns[c].values.length === count) {
+                return columns[c].values;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * What to plot from an answer of the data endpoint: the series that the page described and the answer has a column for,
      * and the data for uPlot, which is the times followed by a column of values for each series, null being a gap.
      */
@@ -138,7 +156,7 @@
             }
 
             if (column !== null && column.values && column.values.length === times.length) {
-                series.push({config: config, unit: unitLabel(column.unit)});
+                series.push({config: config, unit: unitLabel(column.unit), note: noteValues(config, columns, times.length)});
                 data.push(column.values);
             }
         }
@@ -378,7 +396,7 @@
             }
 
             data.push(shownValues);
-            series.push({config: s.config, unit: shownUnit});
+            series.push({config: s.config, unit: shownUnit, note: s.note || null});
 
             var scale = s.config.scale || s.config.name;
 
@@ -531,10 +549,52 @@
         // show how things are now whatever the window is, and refresh themselves (see Panel).
         this.charts = [];
         this.live = [];
+        // The places that show one of two things by the length of the window (see addSwitch).
+        this.switches = [];
         this.toolbar = null;
         this.timer = null;
         this.reloadId = 0;
     }
+
+    /**
+     * A place on the page that shows one of two things (its children with data-view="short" and data-view="long") by how long the
+     * window is: the long one if the window is more than maxDays long. A table of a day or two is clearer than a chart of two bars, and a
+     * chart is clearer than a table of thirty rows. What is not shown is not loaded.
+     */
+    ChartGroup.prototype.addSwitch = function (element, maxDays) {
+        var sw = {element: element, maxDays: maxDays, long: false, children: []};
+
+        this.switches.push(sw);
+
+        return sw;
+    };
+
+    /** Shows the side of each switch that suits the window, and marks the charts and panels on the other side as hidden. */
+    ChartGroup.prototype.applySwitches = function () {
+        var span = this.window.to() - this.window.from();
+
+        this.switches.forEach(function (sw) {
+            sw.long = span > sw.maxDays * DAY;
+            sw.children.forEach(function (child) {
+                child.element.style.display = (child.view === "long") === sw.long ? "" : "none";
+            });
+        });
+
+        this.charts.forEach(function (member) {
+            if (!member.switchView) {
+                return;
+            }
+
+            var wasHidden = member.hidden === true;
+
+            member.hidden = (member.switchView.view === "long") !== member.switchView.parent.long;
+
+            // A chart that was hidden has the width it had when it was, which is none.
+            if (wasHidden && !member.hidden && typeof member.resize === "function") {
+                member.resize();
+            }
+        });
+    };
 
     ChartGroup.prototype.add = function (chart) {
         this.charts.push(chart);
@@ -597,7 +657,13 @@
     ChartGroup.prototype.reload = function (silent) {
         var self = this;
         var id = ++this.reloadId;
-        var pending = this.charts.length;
+
+        this.applySwitches();
+
+        var shown = this.charts.filter(function (member) {
+            return member.hidden !== true;
+        });
+        var pending = shown.length;
 
         this.cancelTimer();
         this.toolbar.setControls(this.controls());
@@ -619,7 +685,7 @@
             return;
         }
 
-        this.charts.forEach(function (chart) {
+        shown.forEach(function (chart) {
             chart.load(silent, loaded);
         });
     };
@@ -729,19 +795,116 @@
     }
 
     /** The text of a series in the tooltip: its name, and its value at the cursor with its unit. */
-    function describeSeries(series, value) {
+    function describeSeries(series, value, index) {
         if (value === null || value === undefined) {
             return series.config.label + ": \u2014";
         }
 
-        return series.config.label + ": " + (Math.round(value * 10) / 10) + series.unit;
+        var text = series.config.label + ": " + (Math.round(value * 10) / 10) + series.unit;
+
+        if (series.note && index !== undefined && series.note[index] !== null && series.note[index] !== undefined) {
+            text += " (" + formatNote(series.config.note.format, series.note[index]) + ")";
+        }
+
+        return text;
+    }
+
+    /** What a note says: a length of time in seconds as "5 h 12 m", or a number as it is. */
+    function formatNote(format, value) {
+        return format === "duration" ? formatDuration(value) : String(Math.round(value * 10) / 10);
+    }
+
+    // How much of the width of a day its bars take, and how much of its share of that a bar takes.
+    var DAY_FILL = 0.8;
+    var SLOT_FILL = 0.9;
+    var DAY_SECONDS = 86400;
+
+    /**
+     * Where the bar of a point is: the x and the width, in pixels of the canvas, of the bar of slot `slot` of `slots` of the day of the
+     * point. A day is drawn over the middle of its time (see applyUnits), and its slots are side by side across DAY_FILL of it.
+     */
+    function slotBar(u, time, slot, slots) {
+        var center = u.valToPos(time, "x", true);
+        var dayWidth = Math.abs(u.valToPos(time + DAY_SECONDS, "x", true) - center);
+        var slotWidth = dayWidth * DAY_FILL / slots;
+        var left = center - dayWidth * DAY_FILL / 2 + slot * slotWidth;
+        var width = slotWidth * SLOT_FILL;
+
+        return {x: left + (slotWidth - width) / 2, width: width};
+    }
+
+    /**
+     * The paths of a series of bars that are in a slot of the day (config.slot of config.slots): from zero for style "bars", from the
+     * values of the series named in config.low for "range", which is a bar from the lowest to the highest, and for "tick" a short line
+     * across the slot at the value, such as the average. current is what holds the model that is shown, which has the other series.
+     */
+    function slotPaths(uPlot, config, current, makePath) {
+        return function (u, seriesIdx, idx0, idx1) {
+            var model = current.model;
+            var scale = config.scale || config.name;
+            var times = model.data[0];
+            var values = model.data[seriesIdx];
+            var lows = null;
+
+            if (config.style === "range") {
+                for (var k = 0; k < model.series.length; k++) {
+                    if (model.series[k].config.name === config.low) {
+                        lows = model.data[k + 1];
+                    }
+                }
+            }
+
+            var path = makePath();
+
+            for (var i = idx0; i <= idx1; i++) {
+                if (values[i] === null || values[i] === undefined) {
+                    continue;
+                }
+
+                var bar = slotBar(u, times[i], config.slot, config.slots);
+                var top = u.valToPos(values[i], scale, true);
+
+                if (config.style === "tick") {
+                    path.moveTo(bar.x, top);
+                    path.lineTo(bar.x + bar.width, top);
+
+                    continue;
+                }
+
+                var bottomValue = lows !== null ? lows[i] : 0;
+
+                if (bottomValue === null || bottomValue === undefined) {
+                    continue;
+                }
+
+                var bottom = u.valToPos(bottomValue, scale, true);
+
+                path.rect(bar.x, Math.min(top, bottom), bar.width, Math.max(Math.abs(bottom - top), 1));
+            }
+
+            return config.style === "tick" ? {stroke: path, fill: null} : {stroke: path, fill: path};
+        };
     }
 
     /**
      * How a series is drawn, which is as a line unless it says otherwise: a step holds its value until the next one, as a setpoint does,
-     * and a bar is a bar from zero, on the left of its time or on the right of it (side), so that two series have bars side by side.
+     * and a bar is a bar from zero, on the left of its time or on the right of it (side), so that two series have bars side by side. A
+     * series with a slot is a bar, a range or a tick in one of several slots of the day (see slotPaths), and one of style "hidden" is
+     * not drawn, for what only the tooltip and the scale of a chart need.
      */
-    function seriesPaths(uPlot, config) {
+    function seriesPaths(uPlot, config, current, makePath) {
+        if (config.style === "hidden") {
+            return function () {
+                return null;
+            };
+        }
+
+        if ((config.style === "bars" || config.style === "range" || config.style === "tick") && config.slots) {
+            return slotPaths(uPlot, config, current || {model: null}, makePath || function () {
+                return new Path2D();
+            });
+        }
+
         if (config.style === "step" && uPlot.paths && uPlot.paths.stepped) {
             return uPlot.paths.stepped({align: 1});
         }
@@ -774,9 +937,10 @@
                 scale: scale,
                 stroke: s.config.color,
                 width: 2,
-                fill: s.config.style === "area" ? s.config.color + "26" : (s.config.style === "bars" ? s.config.color : undefined),
+                fill: s.config.style === "area" ? s.config.color + "26" :
+                    (s.config.style === "bars" || s.config.style === "range" ? s.config.color : undefined),
                 // A step holds its value until the next one, as a setpoint does; a dash tells a setting from a measurement.
-                paths: seriesPaths(uPlot, s.config),
+                paths: seriesPaths(uPlot, s.config, current),
                 dash: s.config.dash ? [6, 4] : undefined,
                 points: {show: false},
                 spanGaps: false
@@ -1032,7 +1196,7 @@
             formatTime(at * 1000, this.model.timeZone, this.env.intl, true)];
 
         for (var i = 0; i < this.model.series.length; i++) {
-            lines.push(describeSeries(this.model.series[i], this.model.data[i + 1][index]));
+            lines.push(describeSeries(this.model.series[i], this.model.data[i + 1][index], index));
         }
 
         this.tooltip.textContent = lines.join("\n");
@@ -1744,8 +1908,23 @@
         xhr.send();
     }
 
+    /** The side of a switch that an element is on, as {parent, view}, or null if it is on none of them. */
+    function switchViewOf(group, element) {
+        for (var node = element; node; node = node.parentNode) {
+            for (var i = 0; i < group.switches.length; i++) {
+                for (var c = 0; c < group.switches[i].children.length; c++) {
+                    if (group.switches[i].children[c].element === node) {
+                        return {parent: group.switches[i], view: group.switches[i].children[c].view};
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
     /**
-     * Draws every chart on the page, and fills its panels of numbers (class pmaas-stats, pmaas-table, pmaas-strip and pmaas-markers), with one set of controls for
+     * Draws every chart on the page, and fills its panels of numbers (class pmaas-stats, pmaas-table, pmaas-strip and pmaas-markers, and pmaas-switch for a place that has two things and shows one), with one set of controls for
      * them all: in the element with the class pmaas-chart-controls if the page has one, and otherwise before the first. Returns the
      * charts, which have their group as .group.
      */
@@ -1756,6 +1935,7 @@
         var tableElements = document.querySelectorAll(".pmaas-table");
         var stripElements = document.querySelectorAll(".pmaas-strip");
         var markerElements = document.querySelectorAll(".pmaas-markers");
+        var switchElements = document.querySelectorAll(".pmaas-switch");
         var charts = [];
         var reason = libraryProblem(env.global);
         var chartParts = [];
@@ -1819,6 +1999,19 @@
         group.toolbar = new Toolbar(env, controlsRoot, {convertible: convertible, unit: group.unit});
         group.toolbar.group = group;
 
+        for (i = 0; i < switchElements.length; i++) {
+            var sw = group.addSwitch(switchElements[i], Number(switchElements[i].getAttribute("data-max-days")) || 3);
+            var kids = switchElements[i].children || [];
+
+            for (var k = 0; k < kids.length; k++) {
+                var view = kids[k].getAttribute("data-view");
+
+                if (view === "short" || view === "long") {
+                    sw.children.push({element: kids[k], view: view});
+                }
+            }
+        }
+
         chartParts.forEach(function (part) {
             var view = new DomView(env, part.element, part.config, group.unit);
             var chart = new Chart({
@@ -1831,6 +2024,7 @@
                 window: group.window
             });
 
+            chart.switchView = switchViewOf(group, part.element);
             group.add(chart);
             charts.push(chart);
         });
@@ -1849,6 +2043,7 @@
             });
 
             panel.unit = group.unit;
+            panel.switchView = panel.live ? null : switchViewOf(group, part.element);
 
             if (panel.live) {
                 group.addLive(panel);
@@ -1896,6 +2091,8 @@
         bitRateUnits: bitRateUnits,
         byteUnits: byteUnits,
         seriesPaths: seriesPaths,
+        slotBar: slotBar,
+        formatNote: formatNote,
         formatLongDay: formatLongDay,
         UNIT_KEY: UNIT_KEY,
         formatTime: formatTime,
