@@ -986,6 +986,10 @@
             return formatDuration(value);
         case "hvac":
             return value === 1 ? "Heating" : value === 2 ? "Cooling" : "Off";
+        case "mode":
+            return ["Off", "Heat", "Cool", "Heat/Cool"][value] || "Unknown";
+        case "eco":
+            return value === 0 ? "Off" : "On";
         case "connectivity":
             return value === 1 ? "Online" : value === 2 ? "Offline" : "Unknown";
         case "per-month":

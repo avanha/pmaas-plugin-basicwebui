@@ -1227,6 +1227,13 @@ test("what the system is doing and whether it is reachable are words", function 
     assert.strictEqual(chart.formatStat("hvac", 0, CTX), "Off");
     assert.strictEqual(chart.formatStat("hvac", 1, CTX), "Heating");
     assert.strictEqual(chart.formatStat("hvac", 2, CTX), "Cooling");
+    assert.strictEqual(chart.formatStat("mode", 0, CTX), "Off");
+    assert.strictEqual(chart.formatStat("mode", 1, CTX), "Heat");
+    assert.strictEqual(chart.formatStat("mode", 2, CTX), "Cool");
+    assert.strictEqual(chart.formatStat("mode", 3, CTX), "Heat/Cool");
+    assert.strictEqual(chart.formatStat("mode", 9, CTX), "Unknown");
+    assert.strictEqual(chart.formatStat("eco", 0, CTX), "Off");
+    assert.strictEqual(chart.formatStat("eco", 1, CTX), "On");
     assert.strictEqual(chart.formatStat("connectivity", 1, CTX), "Online");
     assert.strictEqual(chart.formatStat("connectivity", 2, CTX), "Offline");
     assert.strictEqual(chart.formatStat("connectivity", 0, CTX), "Unknown");
