@@ -963,6 +963,7 @@ test("humidity, signal, battery and counts", function () {
     assert.strictEqual(chart.formatStat("uptime", 12 * 86400 + 3 * 3600 + 59, CTX), "12 d 3 h");
     assert.strictEqual(chart.formatStat("uptime", 5 * 3600 + 20 * 60, CTX), "5 h 20 m");
     assert.strictEqual(chart.formatStat("uptime", 40 * 60, CTX), "40 m");
+    assert.strictEqual(chart.formatStat("uptime", 0, CTX), "Unknown");
     assert.strictEqual(chart.formatStat("bytes", 512, CTX), "512 B");
     assert.strictEqual(chart.formatStat("bytes", 1536, CTX), "1.5 KiB");
     assert.strictEqual(chart.formatStat("bytes", 3.2 * 1024 * 1024 * 1024, CTX), "3.2 GiB");

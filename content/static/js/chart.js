@@ -956,8 +956,13 @@
         return (exponent === 0 ? String(Math.round(scaled)) : scaled.toFixed(1)) + " " + units[exponent];
     }
 
-    /** An uptime as days, hours and minutes, the two largest that are not zero: "12 d 3 h", "5 h 20 m", "40 m". */
+    /** An uptime as days, hours and minutes, the two largest that are not zero: "12 d 3 h", "5 h 20 m", "40 m". A host that does not
+     *  report its uptime has none, which is "Unknown", as on its card. */
     function formatUptime(seconds) {
+        if (!(seconds > 0)) {
+            return "Unknown";
+        }
+
         var days = Math.floor(seconds / 86400);
         var hours = Math.floor((seconds % 86400) / 3600);
         var minutes = Math.floor((seconds % 3600) / 60);
