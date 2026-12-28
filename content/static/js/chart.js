@@ -996,8 +996,8 @@
             return decimals(value * 30.4, 1) + "% a month";
         case "days":
             return formatDays(value);
-        case "off-curve":
-            return "Not draining like an alkaline cell";
+        case "no-estimate":
+            return value === 1 ? "No estimate: not draining like an alkaline cell" : value === 2 ? "No estimate: not enough history" : "No estimate";
         default:
             return decimals(value, 2);
         }
