@@ -1608,6 +1608,26 @@ test("a tick is a line across its slot at the value, hidden series draw nothing,
     assert.strictEqual(plain.series[0].note, null, "no such column, no note");
 });
 
+test("the x axis of a chart of days has a label for the middle of each day, and fewer where they would not fit", function () {
+    var axis = chart.dayAxis({}, null);
+    var DAYS = 86400;
+    var start = Date.UTC(2026, 11, 21) / 1000;
+    var u = {width: 700, data: [[start + DAYS / 2, start + DAYS * 1.5]]};
+    assert.strictEqual(axis.grid.show, false, "no lines through the bars");
+    var splits = axis.splits(u, 0, start, start + 7 * DAYS);
+    assert.strictEqual(splits.length, 7);
+    assert.strictEqual(splits[0], start + DAYS / 2, "the middle of the first day");
+    assert.strictEqual(splits[6] - splits[0], 6 * DAYS);
+    var labels = axis.values(u, splits.slice(0, 2).map(function (t) { return t + 0; }));
+    assert.strictEqual(labels.length, 2);
+    assert.ok(/^[A-Z][a-z]{2} \d{1,2}$/.test(labels[0]), labels[0]);
+    var crowded = axis.splits({width: 300, data: u.data}, 0, start, start + 30 * DAYS);
+    assert.ok(crowded.length < 30 && crowded.length >= 5, "every few days: " + crowded.length);
+    assert.strictEqual(crowded[1] - crowded[0], 6 * DAYS, "evenly");
+    var shifted = axis.splits({width: 700, data: [[]]}, 0, start, start + 3 * DAYS);
+    assert.strictEqual(shifted.length, 3, "with no data the middles of the days of the window");
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/chart.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");

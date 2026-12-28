@@ -917,12 +917,55 @@
         return undefined;
     }
 
+    var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    // The least width of a label of a day, such as "Dec 21", with room around it, in pixels.
+    var DAY_LABEL_WIDTH = 56;
+
+    /**
+     * The x axis of a chart of days: a label under the middle of each day, which is where its bars are, and not the times of day of a
+     * time axis. Where there is not room for the label of each day, it is every second, third or so on.
+     */
+    function dayAxis(uPlot, timeZone) {
+        function dateOf(seconds) {
+            return timeZone && typeof uPlot.tzDate === "function" ? uPlot.tzDate(new Date(seconds * 1000), timeZone) : new Date(seconds * 1000);
+        }
+
+        return {
+            stroke: "#555",
+            grid: {show: false},
+            ticks: {show: false},
+            splits: function (u, axisIdx, scaleMin, scaleMax) {
+                var days = Math.max(Math.round((scaleMax - scaleMin) / DAY_SECONDS), 1);
+                var every = Math.max(Math.ceil(days * DAY_LABEL_WIDTH / Math.max(u.width, 1)), 1);
+                var first = Math.floor(scaleMin / DAY_SECONDS) * DAY_SECONDS;
+                var anchor = u.data && u.data[0] && u.data[0].length > 0 ? u.data[0][0] : first + HALF_DAY;
+                var splits = [];
+
+                // The times of the points are the middles of the days (see applyUnits), and so are the labels.
+                for (var t = anchor - Math.ceil((anchor - scaleMin) / DAY_SECONDS) * DAY_SECONDS, n = 0; t <= scaleMax; t += DAY_SECONDS, n++) {
+                    if (t >= scaleMin && n % every === 0) {
+                        splits.push(t);
+                    }
+                }
+
+                return splits;
+            },
+            values: function (u, values) {
+                return values.map(function (v) {
+                    var date = dateOf(v);
+
+                    return MONTHS[date.getMonth()] + " " + date.getDate();
+                });
+            }
+        };
+    }
+
     /** The options uPlot is built with for a model, and the size it has. */
     function plotOptions(uPlot, model, width, window, hooks, holder) {
         // The model that is current, which a plot that is given new data keeps reading its ranges from.
         var current = holder || {model: model};
         var series = [{}];
-        var axes = [{stroke: "#555", grid: {stroke: "#00000014"}}];
+        var axes = [model.dayBars ? dayAxis(uPlot, model.timeZone) : {stroke: "#555", grid: {stroke: "#00000014"}}];
         var scales = {x: {time: true, range: function () {
             return [window.from() / 1000, window.to() / 1000];
         }}};
@@ -2092,6 +2135,7 @@
         bitRateUnits: bitRateUnits,
         byteUnits: byteUnits,
         seriesPaths: seriesPaths,
+        dayAxis: dayAxis,
         slotBar: slotBar,
         formatNote: formatNote,
         formatLongDay: formatLongDay,
