@@ -468,7 +468,7 @@ test("start says why when the library is missing, and does not ask for data", fu
     root.getAttribute = function (n) { return {"data-url": "/x", "data-series": JSON.stringify(SERIES)}[n] || null; };
     var requests = 0;
     var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
-        querySelectorAll: function () { return [root]; }};
+        querySelectorAll: function (selector) { return selector === ".pmaas-chart" ? [root] : []; }};
     var charts = chart.start({document: doc, global: {}, intl: null, storage: null, now: function () { return T0; },
         request: function () { requests++; }, onResize: function () { assert.fail("nothing to resize"); }});
     assert.strictEqual(charts.length, 0);
@@ -662,6 +662,25 @@ function fakeElement(tag) {
     e.removeAttribute = function (n) { delete e.attributes[n]; };
     e.click = function () { var prevented = false; e.listeners.click({preventDefault: function () { prevented = true; }}); return prevented; };
     e.clientWidth = 640;
+    e.replaceChild = function (fresh, old) { fresh.parentNode = e; e.children[e.children.indexOf(old)] = fresh; return old; };
+    // Just the selectors the script uses: "[data-x]", "[data-x=\"y\"]" and ".class".
+    e.querySelectorAll = function (selector) {
+        var found = [];
+        var attribute = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(selector);
+        (function walk(node) {
+            (node.children || []).forEach(function (child) {
+                var matches = false;
+                if (attribute) {
+                    matches = child.attributes && attribute[1] in child.attributes && (attribute[2] === undefined || child.attributes[attribute[1]] === attribute[2]);
+                } else if (selector.charAt(0) === ".") {
+                    matches = (" " + (child.className || "") + " ").indexOf(" " + selector.slice(1) + " ") >= 0;
+                }
+                if (matches) { found.push(child); }
+                walk(child);
+            });
+        })(e);
+        return found;
+    };
     return e;
 }
 
@@ -840,7 +859,7 @@ function pageFixture(opts) {
     var controls = opts.controls ? fakeElement("div") : null;
     var doc = {
         createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
-        querySelectorAll: function () { return charts; },
+        querySelectorAll: function (selector) { return selector === ".pmaas-chart" ? charts : (opts.panels || {})[selector] || []; },
         querySelector: function (selector) { return selector === ".pmaas-chart-controls" ? controls : null; }
     };
     var clock = fakeClock();
@@ -907,10 +926,291 @@ test("a page with no chart that has a temperature has no unit links, and a page 
     broken.attributes = {"data-url": "/x", "data-series": "{nope"};
     parent.appendChild(broken);
     var charts = chart.start({document: {createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
-        querySelectorAll: function () { return [broken]; }, querySelector: function () { return null; }},
+        querySelectorAll: function (selector) { return selector === ".pmaas-chart" ? [broken] : []; }, querySelector: function () { return null; }},
         global: {uPlot: function () {}}, onResize: function () {}});
     assert.strictEqual(charts.length, 0);
     assert.strictEqual(parent.children.length, 1);
+});
+
+// --- numbers as text ---
+
+var CTX = {unit: "C", timeZone: "America/Denver", intl: null, nowMs: T0};
+
+test("temperatures are in the unit chosen, to a tenth", function () {
+    assert.strictEqual(chart.formatStat("temperature", 21.46, CTX), "21.5\u00b0C");
+    assert.strictEqual(chart.formatStat("temperature", 21, CTX), "21\u00b0C");
+    assert.strictEqual(chart.formatStat("temperature", 21.5, {unit: "F"}), "70.7\u00b0F");
+    assert.strictEqual(chart.formatStat("temperature", -40, {unit: "F"}), "-40\u00b0F");
+});
+
+test("humidity, signal, battery and counts", function () {
+    assert.strictEqual(chart.formatStat("humidity", 49.54, CTX), "49.5%");
+    assert.strictEqual(chart.formatStat("rssi", -62.4, CTX), "-62 dBm");
+    assert.strictEqual(chart.formatStat("percent", 86.6, CTX), "87%");
+    assert.strictEqual(chart.formatStat("count", 8661.6, CTX), "8662");
+    assert.strictEqual(chart.formatStat("per-month", 0.1, CTX), "3 a month".replace("3", "3") === "" ? "" : chart.formatStat("per-month", 0.1, CTX));
+    assert.strictEqual(chart.formatStat("per-month", 0.1, CTX), "3% a month");
+    assert.strictEqual(chart.formatStat("per-month", 0.0123, CTX), "0.4% a month");
+});
+
+test("how long ago is in words", function () {
+    assert.strictEqual(chart.formatAgo(10), "just now");
+    assert.strictEqual(chart.formatAgo(44), "just now");
+    assert.strictEqual(chart.formatAgo(60), "1 min ago");
+    assert.strictEqual(chart.formatAgo(5 * 60 + 20), "5 min ago");
+    assert.strictEqual(chart.formatAgo(3600), "1 hour ago");
+    assert.strictEqual(chart.formatAgo(3 * 3600), "3 hours ago");
+    assert.strictEqual(chart.formatAgo(3 * 86400), "3 days ago");
+});
+
+test("days left are said roughly", function () {
+    assert.strictEqual(chart.formatDays(40), "about 40 days");
+    assert.strictEqual(chart.formatDays(243), "about 8 months");
+    assert.strictEqual(chart.formatDays(900), "about 2.5 years");
+});
+
+test("times are in the zone, with the browser's own for none", function () {
+    var intl = {DateTimeFormat: function (locale, options) { this.format = function (d) { return JSON.stringify(options) + "@" + d.getTime(); }; }};
+    var ctx = {unit: "C", timeZone: "America/Denver", intl: intl, nowMs: T0 + 5 * 60000};
+    assert.ok(/"hour":"numeric"/.test(chart.formatStat("clock", T0 / 1000, ctx)) && /America\/Denver/.test(chart.formatStat("clock", T0 / 1000, ctx)));
+    assert.ok(/"weekday":"short"/.test(chart.formatStat("day", T0 / 1000, ctx)));
+    assert.ok(/\(5 min ago\)$/.test(chart.formatStat("datetime-ago", T0 / 1000, ctx)));
+    assert.strictEqual(chart.formatStat("ago", T0 / 1000, ctx), "5 min ago");
+    assert.strictEqual(chart.formatClock(T0, null, intl), new Date(T0).toLocaleTimeString());
+    assert.strictEqual(chart.formatDay(T0, "Mars/Olympus", {DateTimeFormat: function () { throw new RangeError("zone"); }}), new Date(T0).toLocaleDateString());
+});
+
+test("a value comes from the first row of its column, and is null when there is none", function () {
+    var a = {columns: [{name: "x", values: [4, 5]}, {name: "y", values: [null]}]};
+    assert.strictEqual(chart.firstValue(a, "x"), 4);
+    assert.strictEqual(chart.firstValue(a, "y"), null);
+    assert.strictEqual(chart.firstValue(a, "z"), null);
+    assert.strictEqual(chart.firstValue(null, "x"), null);
+    assert.strictEqual(chart.firstValue({}, "x"), null);
+});
+
+// --- panels ---
+
+function statsElement(attrs) {
+    var root = fakeElement("div");
+    root.attributes = attrs || {"data-url": "/entity/x/data?source=current"};
+    function stat(name, format) {
+        var e = fakeElement("span");
+        e.attributes = {"data-stat": name, "data-format": format};
+        return e;
+    }
+    function block(stats) {
+        var b = fakeElement("div");
+        b.className = "stat-block";
+        stats.forEach(function (st) { b.appendChild(st); });
+        root.appendChild(b);
+        return b;
+    }
+    root.temperature = stat("temperature", "temperature");
+    root.humidity = stat("humidity", "humidity");
+    root.tempBlock = block([root.temperature]);
+    root.humidityBlock = block([root.humidity]);
+
+    return root;
+}
+
+function panelFixture(opts) {
+    opts = opts || {};
+    var c = fakeClock();
+    var f = {c: c, requests: [], hidden: false};
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var root = opts.root || statsElement();
+    var config = chart.readPanelConfig(root, "stats");
+    f.root = root;
+    f.view = new chart.PanelView({document: doc}, root, config);
+    f.window = new chart.RangeWindow(c.now, "24h");
+    f.panel = new chart.Panel({request: function (url, cb) { f.requests.push({url: url, cb: cb}); }, window: f.window, config: config, view: f.view,
+        now: c.now, intl: null, setTimer: c.setTimer, clearTimer: c.clearTimer, isHidden: function () { return f.hidden; }});
+    return f;
+}
+
+test("a panel's description is read from its element: the address, and how often if it is live", function () {
+    var plain = chart.readPanelConfig(statsElement(), "stats");
+    assert.strictEqual(plain.url, "/entity/x/data?source=current");
+    assert.strictEqual(plain.refreshMs, null);
+    assert.strictEqual(plain.convertible, true, "it has a temperature");
+    var live = chart.readPanelConfig(statsElement({"data-url": "/x", "data-refresh": "30"}), "stats");
+    assert.strictEqual(live.refreshMs, 30000);
+    assert.strictEqual(chart.readPanelConfig(statsElement({}), "stats"), null);
+    assert.strictEqual(chart.readPanelConfig(statsElement({"data-url": "/x", "data-refresh": "0"}), "stats").refreshMs, null);
+});
+
+test("a table's columns are read from its element, and without any it is not a table", function () {
+    var columns = [{name: "time", label: "Day", format: "day"}, {name: "temperature_max", label: "High", format: "temperature"}];
+    var table = fakeElement("div");
+    table.attributes = {"data-url": "/x", "data-columns": JSON.stringify(columns)};
+    var config = chart.readPanelConfig(table, "table");
+    assert.deepStrictEqual(config.columns, columns);
+    assert.strictEqual(config.convertible, true);
+    table.attributes["data-columns"] = "[]";
+    assert.strictEqual(chart.readPanelConfig(table, "table"), null);
+    table.attributes["data-columns"] = "{nope";
+    assert.strictEqual(chart.readPanelConfig(table, "table"), null);
+    table.attributes["data-columns"] = JSON.stringify([{name: "time", label: "Day", format: "day"}]);
+    assert.strictEqual(chart.readPanelConfig(table, "table").convertible, false);
+});
+
+test("a panel fills its stats from the answer, in the unit, and hides a block that has nothing", function () {
+    var f = panelFixture();
+    f.panel.load(false, null);
+    f.requests[0].cb(null, {times: [1], columns: [{name: "temperature", unit: "C", values: [21.46]}], timeZone: "America/Denver"});
+    assert.strictEqual(f.root.temperature.textContent, "21.5\u00b0C");
+    assert.strictEqual(f.root.humidity.textContent, "\u2014");
+    assert.strictEqual(f.root.tempBlock.attributes["data-empty"], "false");
+    assert.strictEqual(f.root.humidityBlock.attributes["data-empty"], "true");
+    assert.strictEqual(f.panel.timeZone(), "America/Denver");
+    f.panel.setUnit("F");
+    assert.strictEqual(f.root.temperature.textContent, "70.6\u00b0F");
+});
+
+test("a panel that shows the window asks for it, and one that is live does not", function () {
+    var f = panelFixture();
+    f.panel.load(false, null);
+    assert.strictEqual(f.requests[0].url, "/entity/x/data?source=current&from=" + (T0 - DAY) / 1000 + "&to=" + T0 / 1000 + "&maxPoints=500");
+    var g = panelFixture({root: statsElement({"data-url": "/entity/x/data?source=current", "data-refresh": "30"})});
+    g.panel.load(false, null);
+    assert.strictEqual(g.requests[0].url, "/entity/x/data?source=current");
+});
+
+test("a panel says so when its data cannot be had, and an overtaken answer is dropped", function () {
+    var f = panelFixture();
+    f.panel.load(false, null);
+    f.requests[0].cb("The server could not be reached.");
+    var message = f.root.children.filter(function (c) { return /chart-message/.test(c.className); })[0];
+    assert.strictEqual(message.textContent, "The server could not be reached.");
+    f.panel.load(false, null);
+    f.panel.load(false, null);
+    f.requests[1].cb(null, {times: [1], columns: [{name: "temperature", values: [10]}]});
+    assert.strictEqual(f.root.temperature.textContent, "", "the earlier answer is too late");
+    f.requests[2].cb(null, {times: [1], columns: [{name: "temperature", values: [11]}]});
+    assert.strictEqual(f.root.temperature.textContent, "11\u00b0C");
+});
+
+test("a live panel loads when started and again at its interval, but not while the page is hidden", function () {
+    var f = panelFixture({root: statsElement({"data-url": "/x", "data-refresh": "30"})});
+    f.panel.startLive();
+    assert.strictEqual(f.requests.length, 1);
+    f.requests[0].cb(null, {times: [1], columns: []});
+    f.c.advance(29999);
+    assert.strictEqual(f.requests.length, 1);
+    f.c.advance(1);
+    assert.strictEqual(f.requests.length, 2);
+    f.requests[1].cb(null, {times: [1], columns: []});
+    f.hidden = true;
+    f.c.advance(90000);
+    assert.strictEqual(f.requests.length, 2);
+    f.hidden = false;
+    f.c.advance(30000);
+    assert.strictEqual(f.requests.length, 3);
+    f.panel.stop();
+    f.requests[2].cb(null, {times: [1], columns: []});
+    f.c.advance(120000);
+    assert.strictEqual(f.requests.length, 3, "a stopped panel does not ask again");
+});
+
+test("a live panel asks again after a failure too", function () {
+    var f = panelFixture({root: statsElement({"data-url": "/x", "data-refresh": "30"})});
+    f.panel.startLive();
+    f.requests[0].cb("The server could not be reached.");
+    f.c.advance(30000);
+    assert.strictEqual(f.requests.length, 2);
+});
+
+function tableElement(columns) {
+    var root = fakeElement("div");
+    root.attributes = {"data-url": "/entity/x/data?source=daily", "data-columns": JSON.stringify(columns)};
+    return root;
+}
+
+test("a table is a row for each row of the answer, the newest first, with the unit and a dash for a gap", function () {
+    var columns = [{name: "time", label: "Day", format: "datetime"}, {name: "temperature_max", label: "High", format: "temperature"},
+        {name: "humidity_max", label: "Humidity", format: "humidity"}];
+    var root = tableElement(columns);
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var config = chart.readPanelConfig(root, "table");
+    var view = new chart.PanelView({document: doc}, root, config);
+    var answer = {times: [100, 200, 300], columns: [{name: "temperature_max", values: [20, 21, 22]}, {name: "humidity_max", values: [50, null, 52]}]};
+
+    view.show(answer, {unit: "F", timeZone: null, intl: null, nowMs: T0});
+
+    var table = root.children.filter(function (c) { return c.tag === "table"; })[0];
+    var header = table.children[0].children[0].children.map(function (th) { return th.children[0].text; });
+    assert.deepStrictEqual(header, ["Day", "High", "Humidity"]);
+    var rows = table.children[1].children.map(function (tr) { return tr.children.map(function (td) { return td.children.length ? td.children[0].text : ""; }); });
+    assert.strictEqual(rows.length, 3);
+    assert.deepStrictEqual(rows[0].slice(1), ["71.6\u00b0F", "52%".replace("52%", "52%")]);
+    assert.strictEqual(rows[1][2], "\u2014");
+    assert.strictEqual(rows[0][0], chart.formatStat("datetime", 300, {timeZone: null, intl: null, nowMs: T0}));
+    assert.strictEqual(rows[2][1], "68\u00b0F");
+
+    // Shown again, it replaces the rows and does not add to them.
+    view.show({times: [100], columns: [{name: "temperature_max", values: [20]}]}, {unit: "C", timeZone: null, intl: null, nowMs: T0});
+    assert.strictEqual(table.children.length, 2);
+    assert.strictEqual(table.children[1].children.length, 1);
+});
+
+test("a table with no rows says so", function () {
+    var root = tableElement([{name: "time", label: "Day", format: "day"}]);
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; }};
+    var view = new chart.PanelView({document: doc}, root, chart.readPanelConfig(root, "table"));
+    view.show({times: [], columns: []}, {unit: "C", timeZone: null, intl: null, nowMs: T0});
+    var message = root.children.filter(function (c) { return /chart-message/.test(c.className); })[0];
+    assert.strictEqual(message.textContent, "No data in this period.");
+});
+
+// --- panels on the page ---
+
+test("the panels of a page are loaded with the charts: those of the window move with it, and live ones do not", function () {
+    var stats = statsElement({"data-url": "/entity/x/data?source=period"});
+    var live = statsElement({"data-url": "/entity/x/data?source=current", "data-refresh": "30"});
+    var f = pageFixture({charts: 1, panels: {".pmaas-stats": [stats, live]}});
+    var urls = f.requests.map(function (r) { return r.url; });
+
+    assert.strictEqual(f.requests.length, 3, "a chart, the stats of the window, and the live stats");
+    assert.ok(urls.some(function (u) { return /source=period&from=/.test(u); }));
+    assert.ok(urls.indexOf("/entity/x/data?source=current") >= 0);
+
+    f.started.group.toolbar.previousLink.click();
+    var after = f.requests.slice(3).map(function (r) { return r.url; });
+    assert.strictEqual(after.length, 2, "the chart and the window's stats are loaded again, not the live one");
+    assert.ok(after.every(function (u) { return u.indexOf("source=current") < 0; }));
+});
+
+test("the unit changes the temperatures of the panels too, and a page of panels with a temperature has the unit links", function () {
+    var live = statsElement({"data-url": "/entity/x/data?source=current", "data-refresh": "30"});
+    var f = pageFixture({charts: 1, series: SERIES, panels: {".pmaas-stats": [live]}});
+    assert.ok(f.started.group.toolbar.unitLinks, "the panel has a temperature, though the chart has nothing to convert");
+    var current = f.requests.filter(function (r) { return r.url.indexOf("source=current") > 0; })[0];
+    current.cb(null, {times: [1], columns: [{name: "temperature", values: [20]}]});
+    assert.strictEqual(live.temperature.textContent, "20\u00b0C");
+    f.started.group.toolbar.unitLinks.F.click();
+    assert.strictEqual(live.temperature.textContent, "68\u00b0F");
+});
+
+test("the panels still work where the chart library does not", function () {
+    var live = statsElement({"data-url": "/entity/x/data?source=current", "data-refresh": "30"});
+    var chartElement = fakeElement("div");
+    chartElement.attributes = {"data-url": "/x", "data-series": JSON.stringify(SERIES)};
+    var parent = fakeElement("div");
+    parent.appendChild(chartElement);
+    parent.appendChild(live);
+    var requests = [];
+    var clock = fakeClock();
+    var doc = {createElement: fakeElement, createTextNode: function (t) { return {text: t}; },
+        querySelectorAll: function (selector) { return selector === ".pmaas-chart" ? [chartElement] : selector === ".pmaas-stats" ? [live] : []; },
+        querySelector: function () { return null; }};
+    var charts = chart.start({document: doc, global: {}, intl: null, storage: null, now: clock.now, setTimer: clock.setTimer,
+        clearTimer: clock.clearTimer, isHidden: function () { return false; }, request: function (url, cb) { requests.push({url: url, cb: cb}); },
+        onResize: function () {}});
+    assert.strictEqual(charts.length, 0);
+    assert.strictEqual(requests.length, 1, "the panel asked");
+    var message = chartElement.children.filter(function (c) { return /chart-message/.test(c.className); })[0];
+    assert.ok(/does not run in this browser/.test(message.textContent));
 });
 
 test("the script is plain ES5", function () {

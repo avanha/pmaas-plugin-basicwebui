@@ -102,12 +102,15 @@ func TestRenderDetail_DrawsTheRenderersBodyInTheLayoutWithItsStylesAndScripts(t 
 		`href="/plugins-assets/env/css/detail.css"`,
 		`src="/plugins-assets/env/js/detail.js"`,
 		`css/entity_detail.css`,
-		`class="detail-back"`,
 		`/plugins/groups/`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page does not have %q:\n%s", want, page)
 		}
+	}
+
+	if strings.Contains(page, "detail-back") || strings.Contains(page, "detail-nav") {
+		t.Error("a detail page has no back link: the browser's navigation does that")
 	}
 
 	if strings.Contains(page, `<ol class="entity-list`) {

@@ -328,6 +328,14 @@
         this.sequence++;
     };
 
+    Chart.prototype.setUnit = function (unit) {
+        this.env.view.setUnit(unit);
+    };
+
+    Chart.prototype.resize = function () {
+        this.env.view.resize();
+    };
+
     /** The time zone the server answered with, null before it has. */
     Chart.prototype.timeZone = function () {
         return this.model ? this.model.timeZone : null;
@@ -384,7 +392,10 @@
         this.env = env;
         this.window = new RangeWindow(env.now, env.defaultRange);
         this.unit = readUnit(env.storage);
+        // The charts and panels that show the window, which are loaded again when it moves, and the panels that are live, which
+        // show how things are now whatever the window is, and refresh themselves (see Panel).
         this.charts = [];
+        this.live = [];
         this.toolbar = null;
         this.timer = null;
         this.reloadId = 0;
@@ -394,15 +405,22 @@
         this.charts.push(chart);
     };
 
+    ChartGroup.prototype.addLive = function (panel) {
+        this.live.push(panel);
+    };
+
     ChartGroup.prototype.start = function () {
         this.reload(false);
+        this.live.forEach(function (panel) {
+            panel.startLive();
+        });
     };
 
     ChartGroup.prototype.stop = function () {
         this.cancelTimer();
         this.reloadId++;
-        this.charts.forEach(function (chart) {
-            chart.stop();
+        this.charts.concat(this.live).forEach(function (member) {
+            member.stop();
         });
     };
 
@@ -421,8 +439,10 @@
             ranges.push({key: RANGES[i].key, label: RANGES[i].label, active: RANGES[i].key === this.window.range.key});
         }
 
-        for (var c = 0; c < this.charts.length && timeZone === null; c++) {
-            timeZone = this.charts[c].timeZone();
+        var members = this.charts.concat(this.live);
+
+        for (var c = 0; c < members.length && timeZone === null; c++) {
+            timeZone = members[c].timeZone();
         }
 
         return {
@@ -518,8 +538,8 @@
         this.unit = unit;
         saveUnit(this.env.storage, unit);
         this.toolbar.setUnit(unit);
-        this.charts.forEach(function (chart) {
-            chart.env.view.setUnit(unit);
+        this.charts.concat(this.live).forEach(function (member) {
+            member.setUnit(unit);
         });
     };
 
@@ -854,6 +874,352 @@
         }
     };
 
+    var DASH = "\u2014";
+
+    /** A number with the given decimals, and no more of them than it has. */
+    function decimals(value, places) {
+        return String(Number(value.toFixed(places)));
+    }
+
+    /** Time of day in the zone, "4:12 PM", or the browser's own if there is no zone or it is not known. */
+    function formatClock(ms, timeZone, intl) {
+        if (intl && timeZone) {
+            try {
+                return new intl.DateTimeFormat("en-US", {hour: "numeric", minute: "2-digit", timeZone: timeZone}).format(new Date(ms));
+            } catch (error) {
+                // A zone this browser does not know: fall through to its own.
+            }
+        }
+
+        return new Date(ms).toLocaleTimeString();
+    }
+
+    /** A day, "Sat, Sep 28", in the zone. */
+    function formatDay(ms, timeZone, intl) {
+        if (intl && timeZone) {
+            try {
+                return new intl.DateTimeFormat("en-US", {weekday: "short", month: "short", day: "numeric", timeZone: timeZone}).format(new Date(ms));
+            } catch (error) {
+                // A zone this browser does not know: fall through to its own.
+            }
+        }
+
+        return new Date(ms).toLocaleDateString();
+    }
+
+    /** How long ago, in the words of a person: "just now", "5 min ago", "3 hours ago", "2 days ago". */
+    function formatAgo(seconds) {
+        if (seconds < 45) {
+            return "just now";
+        }
+
+        var minutes = Math.round(seconds / 60);
+
+        if (minutes < 60) {
+            return minutes + " min ago";
+        }
+
+        var hours = Math.round(minutes / 60);
+
+        if (hours < 48) {
+            return hours + (hours === 1 ? " hour ago" : " hours ago");
+        }
+
+        return Math.round(hours / 24) + " days ago";
+    }
+
+    /** A span of days as a person would say it, roughly: "about 40 days", "about 8 months", "about 2.5 years". */
+    function formatDays(days) {
+        if (days < 60) {
+            return "about " + Math.round(days) + " days";
+        }
+
+        if (days < 700) {
+            return "about " + Math.round(days / 30.4) + " months";
+        }
+
+        return "about " + decimals(days / 365, 1) + " years";
+    }
+
+    /**
+     * A number of a data source's answer as text, by the format a page asked for. ctx: unit ("C" or "F", for the formats that are of a
+     * temperature), timeZone, intl, and nowMs. The value is in the units the data source gives it in: degrees Celsius, percent, dBm,
+     * epoch seconds, days.
+     */
+    function formatStat(format, value, ctx) {
+        switch (format) {
+        case "temperature":
+            return decimals(ctx.unit === "F" ? toFahrenheit(value) : value, 1) + (ctx.unit === "F" ? "\u00b0F" : "\u00b0C");
+        case "humidity":
+            return decimals(value, 1) + "%";
+        case "percent":
+            return Math.round(value) + "%";
+        case "rssi":
+            return Math.round(value) + " dBm";
+        case "count":
+            return String(Math.round(value));
+        case "clock":
+            return formatClock(value * 1000, ctx.timeZone, ctx.intl);
+        case "datetime":
+            return formatTime(value * 1000, ctx.timeZone, ctx.intl, false);
+        case "day":
+            return formatDay(value * 1000, ctx.timeZone, ctx.intl);
+        case "ago":
+            return formatAgo(Math.max((ctx.nowMs - value * 1000) / 1000, 0));
+        case "datetime-ago":
+            return formatTime(value * 1000, ctx.timeZone, ctx.intl, false) + " (" + formatAgo(Math.max((ctx.nowMs - value * 1000) / 1000, 0)) + ")";
+        case "per-month":
+            return decimals(value * 30.4, 1) + "% a month";
+        case "days":
+            return formatDays(value);
+        default:
+            return decimals(value, 2);
+        }
+    }
+
+    /** The value of a column in the first row of an answer, null if there is no such column or it has no value. */
+    function firstValue(answer, name) {
+        var columns = answer && answer.columns ? answer.columns : [];
+
+        for (var i = 0; i < columns.length; i++) {
+            if (columns[i].name === name) {
+                var value = columns[i].values && columns[i].values.length ? columns[i].values[0] : null;
+
+                return value === undefined ? null : value;
+            }
+        }
+
+        return null;
+    }
+
+    /** The value of a column at a row, null if there is none. */
+    function valueAt(answer, name, row) {
+        var columns = answer && answer.columns ? answer.columns : [];
+
+        for (var i = 0; i < columns.length; i++) {
+            if (columns[i].name === name) {
+                var value = columns[i].values ? columns[i].values[row] : null;
+
+                return value === undefined ? null : value;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * A panel of numbers from a data source, rather than a chart: it asks for its data, and its view shows it. One that shows the
+     * window (the period's stats, the daily table) is loaded by its group, as a chart is. One that is live (refresh is set, in
+     * milliseconds) shows how things are now, whatever the window is, and asks again itself.
+     *
+     * env: request(url, callback(error, answer)), window (a RangeWindow), config {url, refreshMs}, view: show(answer, ctx),
+     * showError(text), busy(bool), and now(), intl, setTimer, clearTimer, isHidden.
+     */
+    function Panel(env) {
+        this.env = env;
+        this.sequence = 0;
+        this.answer = null;
+        this.unit = "C";
+        this.timer = null;
+        this.live = env.config.refreshMs !== null && env.config.refreshMs !== undefined;
+    }
+
+    Panel.prototype.timeZone = function () {
+        return this.answer && this.answer.timeZone ? this.answer.timeZone : null;
+    };
+
+    Panel.prototype.setUnit = function (unit) {
+        this.unit = unit;
+        this.render();
+    };
+
+    Panel.prototype.resize = function () {};
+
+    Panel.prototype.render = function () {
+        if (this.answer !== null) {
+            this.env.view.show(this.answer, {
+                unit: this.unit, timeZone: this.timeZone(), intl: this.env.intl, nowMs: this.env.now()
+            });
+        }
+    };
+
+    Panel.prototype.stop = function () {
+        this.sequence++;
+
+        if (this.timer !== null) {
+            this.env.clearTimer(this.timer);
+            this.timer = null;
+        }
+    };
+
+    /** Asks for the data, for the window if the panel shows it. Like a chart, only the newest request counts. */
+    Panel.prototype.load = function (silent, done) {
+        var self = this;
+        var sequence = ++this.sequence;
+        var url = this.env.config.url;
+
+        if (!this.live) {
+            url = dataUrl(url, this.env.window.from(), this.env.window.to(), 500);
+        }
+
+        if (!silent) {
+            this.env.view.busy(true);
+        }
+
+        this.env.request(url, function (error, answer) {
+            if (sequence !== self.sequence) {
+                return;
+            }
+
+            self.env.view.busy(false);
+
+            if (error) {
+                self.env.view.showError(error);
+            } else {
+                self.answer = answer;
+                self.render();
+            }
+
+            if (done) {
+                done();
+            }
+        });
+    };
+
+    /** A live panel: loads now, and again every so often, but not while nobody is looking. */
+    Panel.prototype.startLive = function () {
+        var self = this;
+
+        this.load(false, function () {
+            self.scheduleLive();
+        });
+    };
+
+    Panel.prototype.scheduleLive = function () {
+        var self = this;
+
+        this.timer = this.env.setTimer(function () {
+            self.timer = null;
+
+            if (self.env.isHidden()) {
+                self.scheduleLive();
+
+                return;
+            }
+
+            self.load(true, function () {
+                self.scheduleLive();
+            });
+        }, this.env.config.refreshMs);
+    };
+
+    /**
+     * The page's elements for a panel. A panel of stats is a piece of the page with elements that say which column they show, as
+     * data-stat="temperature" data-format="temperature", and blocks (class stat-block) that are hidden when none of their stats has a
+     * value, as for a sensor that has no humidity. A table has the columns it is to have in data-columns, as [{name, label, format}],
+     * a row for each row of the answer, the newest first; the name "time" is the time of the row.
+     */
+    function PanelView(env, root, config) {
+        this.env = env;
+        this.document = env.document;
+        this.root = root;
+        this.config = config;
+        this.message = makeElement(this.document, "div", "chart-message");
+        this.message.style.display = "none";
+        this.root.appendChild(this.message);
+        this.table = null;
+        this.body = null;
+    }
+
+    PanelView.prototype.busy = function (isBusy) {
+        this.root.setAttribute("aria-busy", isBusy ? "true" : "false");
+    };
+
+    PanelView.prototype.say = function (text, isError) {
+        this.message.textContent = text;
+        this.message.className = "chart-message" + (isError ? " chart-error" : "");
+        this.message.style.display = text ? "block" : "none";
+    };
+
+    PanelView.prototype.showError = function (text) {
+        this.say(text, true);
+    };
+
+    PanelView.prototype.show = function (answer, ctx) {
+        this.say("", false);
+
+        if (this.config.kind === "table") {
+            this.showTable(answer, ctx);
+        } else {
+            this.showStats(answer, ctx);
+        }
+    };
+
+    PanelView.prototype.showStats = function (answer, ctx) {
+        var stats = this.root.querySelectorAll("[data-stat]");
+        var blocks = this.root.querySelectorAll(".stat-block");
+        var i;
+
+        for (i = 0; i < stats.length; i++) {
+            var value = firstValue(answer, stats[i].getAttribute("data-stat"));
+
+            stats[i].textContent = value === null ? DASH : formatStat(stats[i].getAttribute("data-format"), value, ctx);
+            stats[i].setAttribute("data-empty", value === null ? "true" : "false");
+        }
+
+        for (i = 0; i < blocks.length; i++) {
+            var inside = blocks[i].querySelectorAll("[data-stat]");
+            var any = false;
+
+            for (var j = 0; j < inside.length; j++) {
+                any = any || inside[j].getAttribute("data-empty") === "false";
+            }
+
+            blocks[i].setAttribute("data-empty", any ? "false" : "true");
+        }
+    };
+
+    PanelView.prototype.showTable = function (answer, ctx) {
+        var columns = this.config.columns;
+        var times = answer && answer.times ? answer.times : [];
+        var self = this;
+
+        if (this.table === null) {
+            this.table = makeElement(this.document, "table", "chart-table");
+
+            var head = makeElement(this.document, "thead");
+            var headRow = makeElement(this.document, "tr");
+
+            columns.forEach(function (column) {
+                headRow.appendChild(makeElement(self.document, "th", "", column.label));
+            });
+            head.appendChild(headRow);
+            this.table.appendChild(head);
+            this.body = makeElement(this.document, "tbody");
+            this.table.appendChild(this.body);
+            this.root.appendChild(this.table);
+        }
+
+        var body = makeElement(this.document, "tbody");
+
+        // The newest first: that is the one that is looked at.
+        for (var row = times.length - 1; row >= 0; row--) {
+            var tr = makeElement(this.document, "tr");
+
+            columns.forEach(function (column) {
+                var value = column.name === "time" ? times[row] : valueAt(answer, column.name, row);
+                var text = value === null ? DASH : formatStat(column.format, value, ctx);
+
+                tr.appendChild(makeElement(self.document, "td", value === null ? "empty" : "", text));
+            });
+            body.appendChild(tr);
+        }
+
+        this.table.replaceChild(body, this.body);
+        this.body = body;
+        this.say(times.length ? "" : "No data in this period.", false);
+    };
+
     /**
      * The controls that the charts of a page share: the links that move the window, the range, and the unit of the temperatures,
      * and the window as text. Its group is set after it is made.
@@ -958,6 +1324,42 @@
         return {url: url, defaultRange: element.getAttribute("data-default-range") || "24h", series: series};
     }
 
+    /**
+     * Reads a panel's description from its element: data-url, and data-refresh in seconds for a live one, and for a table
+     * data-columns. Returns null if it has none that can be used.
+     */
+    function readPanelConfig(element, kind) {
+        var url = element.getAttribute("data-url");
+        var refresh = element.getAttribute("data-refresh");
+        var columns = null;
+
+        if (!url) {
+            return null;
+        }
+
+        if (kind === "table") {
+            try {
+                columns = JSON.parse(element.getAttribute("data-columns") || "[]");
+            } catch (error) {
+                return null;
+            }
+
+            if (!columns.length) {
+                return null;
+            }
+        }
+
+        return {
+            url: url,
+            kind: kind,
+            columns: columns,
+            refreshMs: refresh && Number(refresh) > 0 ? Number(refresh) * 1000 : null,
+            // Whether it shows a temperature, which the unit links are for.
+            convertible: kind === "table" ? columns.some(function (c) { return c.format === "temperature"; }) :
+                element.querySelectorAll("[data-format=\"temperature\"]").length > 0
+        };
+    }
+
     /** XMLHttpRequest, since an older browser may have no fetch: a callback with (error text) or (null, the answer). */
     function request(global, url, callback) {
         var xhr = new global.XMLHttpRequest();
@@ -985,54 +1387,64 @@
     }
 
     /**
-     * Draws every chart on the page, with one set of controls for them all: in the element with the class pmaas-chart-controls if
-     * the page has one, and otherwise before the first chart. Returns the charts, which have their group as .group.
+     * Draws every chart on the page, and fills its panels of numbers (class pmaas-stats and pmaas-table), with one set of controls for
+     * them all: in the element with the class pmaas-chart-controls if the page has one, and otherwise before the first. Returns the
+     * charts, which have their group as .group.
      */
     function start(env) {
-        var elements = env.document.querySelectorAll(".pmaas-chart");
-
-        if (!elements.length) {
-            return [];
-        }
-
+        var document = env.document;
+        var chartElements = document.querySelectorAll(".pmaas-chart");
+        var statElements = document.querySelectorAll(".pmaas-stats");
+        var tableElements = document.querySelectorAll(".pmaas-table");
         var charts = [];
-        var configs = [];
         var reason = libraryProblem(env.global);
+        var chartParts = [];
+        var panelParts = [];
         var i;
 
-        for (i = 0; i < elements.length; i++) {
-            configs.push(readConfig(elements[i]));
+        for (i = 0; i < chartElements.length; i++) {
+            var chartConfig = readConfig(chartElements[i]);
+
+            if (chartConfig === null) {
+                continue;
+            }
+
+            if (reason !== null) {
+                new DomView(env, chartElements[i], chartConfig, "C").showError(reason);
+            } else {
+                chartParts.push({element: chartElements[i], config: chartConfig});
+            }
         }
 
-        if (reason !== null) {
-            for (i = 0; i < elements.length; i++) {
-                if (configs[i] !== null) {
-                    new DomView(env, elements[i], configs[i], "C").showError(reason);
+        [[statElements, "stats"], [tableElements, "table"]].forEach(function (kind) {
+            for (var n = 0; n < kind[0].length; n++) {
+                var panelConfig = readPanelConfig(kind[0][n], kind[1]);
+
+                if (panelConfig !== null) {
+                    panelParts.push({element: kind[0][n], config: panelConfig});
                 }
             }
+        });
 
+        if (chartParts.length + panelParts.length === 0) {
             return charts;
         }
 
-        var first = -1;
         var convertible = false;
 
-        for (i = 0; i < configs.length; i++) {
-            if (configs[i] !== null) {
-                first = first < 0 ? i : first;
-                convertible = convertible || hasConvertible(configs[i].series);
-            }
-        }
+        chartParts.forEach(function (part) {
+            convertible = convertible || hasConvertible(part.config.series);
+        });
+        panelParts.forEach(function (part) {
+            convertible = convertible || part.config.convertible;
+        });
 
-        if (first < 0) {
-            return charts;
-        }
-
-        var controlsRoot = env.document.querySelector ? env.document.querySelector(".pmaas-chart-controls") : null;
+        var firstElement = chartParts.length ? chartParts[0].element : panelParts[0].element;
+        var controlsRoot = document.querySelector ? document.querySelector(".pmaas-chart-controls") : null;
 
         if (!controlsRoot) {
-            controlsRoot = makeElement(env.document, "div", "pmaas-chart-controls");
-            elements[first].parentNode.insertBefore(controlsRoot, elements[first]);
+            controlsRoot = makeElement(document, "div", "pmaas-chart-controls");
+            firstElement.parentNode.insertBefore(controlsRoot, firstElement);
         }
 
         var group = new ChartGroup({
@@ -1040,26 +1452,22 @@
             setTimer: env.setTimer,
             clearTimer: env.clearTimer,
             isHidden: env.isHidden,
-            defaultRange: configs[first].defaultRange,
+            defaultRange: chartParts.length ? chartParts[0].config.defaultRange : "24h",
             storage: env.storage
         });
 
         group.toolbar = new Toolbar(env, controlsRoot, {convertible: convertible, unit: group.unit});
         group.toolbar.group = group;
 
-        configs.forEach(function (config, index) {
-            if (config === null) {
-                return;
-            }
-
-            var view = new DomView(env, elements[index], config, group.unit);
+        chartParts.forEach(function (part) {
+            var view = new DomView(env, part.element, part.config, group.unit);
             var chart = new Chart({
                 request: env.request,
                 width: function () {
                     return view.width();
                 },
                 view: view,
-                config: config,
+                config: part.config,
                 window: group.window
             });
 
@@ -1067,14 +1475,38 @@
             charts.push(chart);
         });
 
+        panelParts.forEach(function (part) {
+            var panel = new Panel({
+                request: env.request,
+                window: group.window,
+                config: part.config,
+                view: new PanelView(env, part.element, part.config),
+                now: env.now,
+                intl: env.intl,
+                setTimer: env.setTimer,
+                clearTimer: env.clearTimer,
+                isHidden: env.isHidden
+            });
+
+            panel.unit = group.unit;
+
+            if (panel.live) {
+                group.addLive(panel);
+            } else {
+                group.add(panel);
+            }
+        });
+
         charts.group = group;
         group.start();
 
-        env.onResize(function () {
-            charts.forEach(function (chart) {
-                chart.env.view.resize();
+        if (charts.length) {
+            env.onResize(function () {
+                charts.forEach(function (chart) {
+                    chart.resize();
+                });
             });
-        });
+        }
 
         return charts;
     }
@@ -1105,6 +1537,15 @@
         formatWindow: formatWindow,
         libraryProblem: libraryProblem,
         readConfig: readConfig,
+        readPanelConfig: readPanelConfig,
+        Panel: Panel,
+        PanelView: PanelView,
+        formatStat: formatStat,
+        formatAgo: formatAgo,
+        formatDays: formatDays,
+        formatDay: formatDay,
+        formatClock: formatClock,
+        firstValue: firstValue,
         describeSeries: describeSeries,
         start: start
     };

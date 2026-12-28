@@ -7,15 +7,19 @@
 
 /* The controls the charts of a page share. */
 .pmaas-chart-controls {
-    margin-top: 1rem;
+    margin-top: 0.4rem;
 }
 
 .pmaas-chart-controls .chart-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.35rem 0.9rem;
-    margin-bottom: 0.4rem;
+    margin: 0 -0.9rem 0.4rem 0;
+}
+
+/* Margins and not gap, which old browsers do not have. */
+.pmaas-chart-controls .chart-toolbar > * {
+    margin: 0.175rem 0.9rem 0.175rem 0;
 }
 
 .pmaas-chart-controls .chart-link {
