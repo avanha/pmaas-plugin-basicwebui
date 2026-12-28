@@ -217,6 +217,52 @@
         return {min: tidy(start), max: tidy(start + intervals * step), step: step};
     }
 
+    // The numbers of steps a chart that fits its axes may use, and how much a number other than TICK_INTERVALS has to gain, in the part
+    // of the plot that is empty, to be used.
+    var FIT_INTERVALS = [4, 5, 6, 7, 8];
+    var FIT_PREFERENCE = 0.02;
+
+    /**
+     * How many steps to give the scales of a chart so that as little of it as possible is empty: every scale of a chart has the same
+     * number, so that their ticks are on the same lines, and each number gives round steps that cover a scale's values with more or less
+     * to spare. bounds is {scale: {min, max}}. The usual number is kept unless another one is a good deal tighter.
+     */
+    function fitIntervals(bounds) {
+        var best = TICK_INTERVALS;
+        var bestWaste = null;
+
+        for (var i = 0; i < FIT_INTERVALS.length; i++) {
+            var n = FIT_INTERVALS[i];
+            var waste = 0;
+            var scales = 0;
+
+            for (var name in bounds) {
+                if (Object.prototype.hasOwnProperty.call(bounds, name)) {
+                    var range = niceRange(bounds[name].min, bounds[name].max, n);
+                    var span = bounds[name].max - bounds[name].min;
+
+                    if (range !== null) {
+                        waste += 1 - (span > 0 ? span : 0) / (range.max - range.min);
+                        scales++;
+                    }
+                }
+            }
+
+            if (scales === 0) {
+                return TICK_INTERVALS;
+            }
+
+            waste = waste / scales + (n === TICK_INTERVALS ? 0 : FIT_PREFERENCE);
+
+            if (bestWaste === null || waste < bestWaste - 1e-9) {
+                best = n;
+                bestWaste = waste;
+            }
+        }
+
+        return best;
+    }
+
     /** The tick positions of a scale whose range is a niceRange: intervals + 1 evenly spaced, ends included. */
     function tickSplits(scaleMin, scaleMax, intervals) {
         var splits = [];
@@ -233,7 +279,7 @@
      * if the unit is "F". Each scale gets a range of TICK_INTERVALS round steps that covers its values, so that the axes, which have
      * as many ticks as that, have their ticks on the same lines.
      */
-    function applyUnits(model, unit) {
+    function applyUnits(model, unit, fit) {
         var data = [model.data[0]];
         var series = [];
         var bounds = {};
@@ -272,14 +318,15 @@
         }
 
         var ranges = {};
+        var intervals = fit ? fitIntervals(bounds) : TICK_INTERVALS;
 
         for (var name in bounds) {
             if (Object.prototype.hasOwnProperty.call(bounds, name)) {
-                ranges[name] = niceRange(bounds[name].min, bounds[name].max, TICK_INTERVALS);
+                ranges[name] = niceRange(bounds[name].min, bounds[name].max, intervals);
             }
         }
 
-        return {empty: model.empty, data: data, series: series, timeZone: model.timeZone, ranges: ranges};
+        return {empty: model.empty, data: data, series: series, timeZone: model.timeZone, ranges: ranges, intervals: intervals};
     }
 
     function hasConvertible(seriesConfigs) {
@@ -631,7 +678,7 @@
                         // Only the left axis draws the grid. Both have the same number of ticks, on the same lines.
                         grid: {show: !right, stroke: "#00000014"},
                         splits: function (u, axisIdx, scaleMin, scaleMax) {
-                            return tickSplits(scaleMin, scaleMax, TICK_INTERVALS);
+                            return tickSplits(scaleMin, scaleMax, current.model.intervals || TICK_INTERVALS);
                         },
                         size: 64,
                         values: function (u, values) {
@@ -798,7 +845,7 @@
     DomView.prototype.showData = function (model, fromMs, toMs) {
         var self = this;
         this.raw = model;
-        model = applyUnits(model, this.unit);
+        model = applyUnits(model, this.unit, this.config.fitAxes);
 
         var shape = plotShape(model);
 
@@ -1487,7 +1534,11 @@
             return null;
         }
 
-        return {url: url, defaultRange: element.getAttribute("data-default-range") || "24h", series: series};
+        return {
+            url: url, defaultRange: element.getAttribute("data-default-range") || "24h", series: series,
+            // Whether the number of steps of the axes is the one that leaves the least of the plot empty (see fitIntervals).
+            fitAxes: element.getAttribute("data-fit-axes") === "true"
+        };
     }
 
     /**
@@ -1716,6 +1767,7 @@
         toFahrenheit: toFahrenheit,
         hasConvertible: hasConvertible,
         TICK_INTERVALS: TICK_INTERVALS,
+        fitIntervals: fitIntervals,
         UNIT_KEY: UNIT_KEY,
         formatTime: formatTime,
         formatWindow: formatWindow,

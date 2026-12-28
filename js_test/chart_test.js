@@ -1390,6 +1390,35 @@ test("a page's markers are loaded with the window and move with it", function ()
     assert.strictEqual(f.requests.length, 4, "the chart and the markers are loaded again");
 });
 
+test("a chart that fits its axes uses the number of steps that leaves the least of the plot empty", function () {
+    // 0 to 51 in 5 steps needs a step of 20, so 100, and half of the plot is empty; 6 steps of 10 is 60.
+    var bounds = {rate: {min: 0, max: 51}};
+    assert.strictEqual(chart.niceRange(0, 51, 5).max, 100);
+    assert.strictEqual(chart.fitIntervals(bounds), 6);
+    assert.strictEqual(chart.niceRange(0, 51, 6).max, 60);
+    // Where 5 is as good as any other, it is kept: 0 to 50 fits exactly in 5 steps of 10.
+    assert.strictEqual(chart.fitIntervals({rate: {min: 0, max: 50}}), 5);
+    // Every scale has the same number, the one that is best for them together.
+    var both = chart.fitIntervals({rate: {min: 0, max: 51}, loss: {min: 0, max: 61}});
+    assert.ok([4, 5, 6, 7, 8].indexOf(both) >= 0);
+    // No values at all is the usual number.
+    assert.strictEqual(chart.fitIntervals({}), chart.TICK_INTERVALS);
+});
+
+test("a model is given the fitted number of steps only by a chart that asks for it", function () {
+    var model = {empty: false, timeZone: null, data: [[1, 2, 3], [0, 25, 51]], series: [{config: {name: "rate", scale: "rate"}, unit: "Mbps"}]};
+    var usual = chart.applyUnits(model, "C", false);
+    var fitted = chart.applyUnits(model, "C", true);
+    assert.strictEqual(usual.intervals, chart.TICK_INTERVALS);
+    assert.strictEqual(usual.ranges.rate.max, 100);
+    assert.strictEqual(fitted.intervals, 6);
+    assert.strictEqual(fitted.ranges.rate.max, 60);
+    assert.strictEqual(chart.applyUnits(model, "C").ranges.rate.max, 100, "a chart that does not say is as it was");
+    var config = chart.readConfig(elementWith({"data-url": "/e", "data-series": JSON.stringify(SERIES), "data-fit-axes": "true"}));
+    assert.strictEqual(config.fitAxes, true);
+    assert.strictEqual(chart.readConfig(elementWith({"data-url": "/e", "data-series": JSON.stringify(SERIES)})).fitAxes, false);
+});
+
 test("the script is plain ES5", function () {
     var src = require("fs").readFileSync(require("path").join(__dirname, "../content/static/js/chart.js"), "utf8");
     var code = src.split("\n").filter(function (l) { return !/^\s*(\/\/|\*|\/\*)/.test(l); }).join("\n");
