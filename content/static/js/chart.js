@@ -873,7 +873,8 @@
 
                 var bottomValue = lows !== null ? lows[i] : 0;
 
-                if (bottomValue === null || bottomValue === undefined) {
+                // A bar from zero of nothing is no bar, and not a line one pixel high.
+                if (bottomValue === null || bottomValue === undefined || (lows === null && values[i] === 0)) {
                     continue;
                 }
 

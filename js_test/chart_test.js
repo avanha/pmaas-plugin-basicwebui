@@ -1589,6 +1589,7 @@ test("a bar in a slot of the day is drawn from zero across its share of the day,
     // bar is nine tenths of its slot, in the middle of it. A value of 10 is 10 px above zero, which is at 200.
     assert.deepStrictEqual(bar.calls, [["rect", 1, 190, 18, 10]]);
     assert.ok(bar.result.fill && bar.result.stroke);
+    assert.deepStrictEqual(slotFixture({heating: [0, null]}, {name: "heating", style: "bars", slot: 2, slots: 4, scale: "percent"}).calls, [], "no time, no bar");
     var range = slotFixture({low: [5, 6], high: [15, null]}, {name: "high", style: "range", low: "low", slot: 0, slots: 4});
     assert.deepStrictEqual(range.calls, [["rect", -39, 185, 18, 10]], "from 5 to 15, in the first slot, and none where there is no value");
 });
