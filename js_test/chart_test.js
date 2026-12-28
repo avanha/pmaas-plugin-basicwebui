@@ -1567,38 +1567,24 @@ test("a window of exactly the most days is still the short side", function () {
     assert.strictEqual(f.longSide.style.display, "none");
 });
 
-function slotFixture(valuesByName, config) {
-    var times = [0, 86400];
-    var model = {data: [times], series: [], timeZone: null};
-    Object.keys(valuesByName).forEach(function (name) {
-        model.series.push({config: {name: name}, unit: ""});
-        model.data.push(valuesByName[name]);
-    });
-    var u = {valToPos: function (v, scale) { return scale === "x" ? v / 86400 * 100 : 200 - v; }};
+function slotFixture(values, config) {
+    var u = {data: [[0, 86400], values], valToPos: function (v, scale) { return scale === "x" ? v / 86400 * 100 : 200 - v; }};
     var calls = [];
-    var path = {rect: function (x, y, w, h) { calls.push(["rect", x, y, w, h]); }, moveTo: function (x, y) { calls.push(["moveTo", x, y]); },
-        lineTo: function (x, y) { calls.push(["lineTo", x, y]); }};
-    var paths = chart.seriesPaths({}, config, {model: model}, function () { return path; });
-    var index = Object.keys(valuesByName).indexOf(config.name) + 1;
-    return {result: paths(u, index, 0, 1), calls: calls};
+    var path = {rect: function (x, y, w, h) { calls.push(["rect", x, y, w, h]); }};
+    var paths = chart.seriesPaths({}, config, function () { return path; });
+    return {result: paths(u, 1, 0, 1), calls: calls};
 }
 
-test("a bar in a slot of the day is drawn from zero across its share of the day, and a range from its lowest to its highest", function () {
-    var bar = slotFixture({heating: [10, null]}, {name: "heating", style: "bars", slot: 2, slots: 4, scale: "percent"});
+test("a bar in a slot of the day is drawn from zero across its share of the day", function () {
+    var bar = slotFixture([10, null], {name: "heating", style: "bars", slot: 2, slots: 4, scale: "percent"});
     // A day is 100 px wide and four fifths of it is shared by 4 slots of 20: the third starts at the middle of the day, 0 here, and a
     // bar is nine tenths of its slot, in the middle of it. A value of 10 is 10 px above zero, which is at 200.
     assert.deepStrictEqual(bar.calls, [["rect", 1, 190, 18, 10]]);
     assert.ok(bar.result.fill && bar.result.stroke);
-    assert.deepStrictEqual(slotFixture({heating: [0, null]}, {name: "heating", style: "bars", slot: 2, slots: 4, scale: "percent"}).calls, [], "no time, no bar");
-    var range = slotFixture({low: [5, 6], high: [15, null]}, {name: "high", style: "range", low: "low", slot: 0, slots: 4});
-    assert.deepStrictEqual(range.calls, [["rect", -39, 185, 18, 10]], "from 5 to 15, in the first slot, and none where there is no value");
+    assert.deepStrictEqual(slotFixture([0, null], {name: "heating", style: "bars", slot: 2, slots: 4, scale: "percent"}).calls, [], "no time, no bar");
 });
 
-test("a tick is a line across its slot at the value, hidden series draw nothing, and a note is in the tooltip", function () {
-    var tick = slotFixture({avg: [10, 20]}, {name: "avg", style: "tick", slot: 0, slots: 2});
-    assert.deepStrictEqual(tick.calls.slice(0, 2), [["moveTo", -38, 190], ["lineTo", -2, 190]]);
-    assert.strictEqual(tick.result.fill, null);
-    assert.strictEqual(chart.seriesPaths({}, {style: "hidden"}, {model: null})(), null);
+test("a note is in the tooltip after the value", function () {
     var model = chart.plotModel({times: [1, 2], columns: [{name: "heating_pct", unit: "%", values: [22, 0]}, {name: "heating_seconds", unit: "s", values: [18720, 0]}]},
         [{name: "heating_pct", label: "Heating", scale: "percent", note: {column: "heating_seconds", format: "duration"}}]);
     assert.strictEqual(chart.describeSeries(model.series[0], 22, 0), "Heating: 22% (5 h 12 m)");

@@ -833,75 +833,39 @@
         return {x: left + (slotWidth - width) / 2, width: width};
     }
 
-    /**
-     * The paths of a series of bars that are in a slot of the day (config.slot of config.slots): from zero for style "bars", from the
-     * values of the series named in config.low for "range", which is a bar from the lowest to the highest, and for "tick" a short line
-     * across the slot at the value, such as the average. current is what holds the model that is shown, which has the other series.
-     */
-    function slotPaths(uPlot, config, current, makePath) {
+    /** The paths of a series of bars from zero that are in a slot of the day (config.slot of config.slots), side by side with the others. */
+    function slotPaths(uPlot, config, makePath) {
         return function (u, seriesIdx, idx0, idx1) {
-            var model = current.model;
             var scale = config.scale || config.name;
-            var times = model.data[0];
-            var values = model.data[seriesIdx];
-            var lows = null;
-
-            if (config.style === "range") {
-                for (var k = 0; k < model.series.length; k++) {
-                    if (model.series[k].config.name === config.low) {
-                        lows = model.data[k + 1];
-                    }
-                }
-            }
-
+            var times = u.data[0];
+            var values = u.data[seriesIdx];
             var path = makePath();
+            var zero = u.valToPos(0, scale, true);
 
             for (var i = idx0; i <= idx1; i++) {
-                if (values[i] === null || values[i] === undefined) {
+                // A bar of nothing is no bar, and not a line one pixel high.
+                if (values[i] === null || values[i] === undefined || values[i] === 0) {
                     continue;
                 }
 
                 var bar = slotBar(u, times[i], config.slot, config.slots);
                 var top = u.valToPos(values[i], scale, true);
 
-                if (config.style === "tick") {
-                    path.moveTo(bar.x, top);
-                    path.lineTo(bar.x + bar.width, top);
-
-                    continue;
-                }
-
-                var bottomValue = lows !== null ? lows[i] : 0;
-
-                // A bar from zero of nothing is no bar, and not a line one pixel high.
-                if (bottomValue === null || bottomValue === undefined || (lows === null && values[i] === 0)) {
-                    continue;
-                }
-
-                var bottom = u.valToPos(bottomValue, scale, true);
-
-                path.rect(bar.x, Math.min(top, bottom), bar.width, Math.max(Math.abs(bottom - top), 1));
+                path.rect(bar.x, Math.min(top, zero), bar.width, Math.max(Math.abs(zero - top), 1));
             }
 
-            return config.style === "tick" ? {stroke: path, fill: null} : {stroke: path, fill: path};
+            return {stroke: path, fill: path};
         };
     }
 
     /**
      * How a series is drawn, which is as a line unless it says otherwise: a step holds its value until the next one, as a setpoint does,
      * and a bar is a bar from zero, on the left of its time or on the right of it (side), so that two series have bars side by side. A
-     * series with a slot is a bar, a range or a tick in one of several slots of the day (see slotPaths), and one of style "hidden" is
-     * not drawn, for what only the tooltip and the scale of a chart need.
+     * bar with a slot is one of several side by side in a day (see slotPaths).
      */
-    function seriesPaths(uPlot, config, current, makePath) {
-        if (config.style === "hidden") {
-            return function () {
-                return null;
-            };
-        }
-
-        if ((config.style === "bars" || config.style === "range" || config.style === "tick") && config.slots) {
-            return slotPaths(uPlot, config, current || {model: null}, makePath || function () {
+    function seriesPaths(uPlot, config, makePath) {
+        if (config.style === "bars" && config.slots) {
+            return slotPaths(uPlot, config, makePath || function () {
                 return new Path2D();
             });
         }
@@ -981,10 +945,9 @@
                 scale: scale,
                 stroke: s.config.color,
                 width: 2,
-                fill: s.config.style === "area" ? s.config.color + "26" :
-                    (s.config.style === "bars" || s.config.style === "range" ? s.config.color : undefined),
+                fill: s.config.style === "area" ? s.config.color + "26" : (s.config.style === "bars" ? s.config.color : undefined),
                 // A step holds its value until the next one, as a setpoint does; a dash tells a setting from a measurement.
-                paths: seriesPaths(uPlot, s.config, current),
+                paths: seriesPaths(uPlot, s.config),
                 dash: s.config.dash ? [6, 4] : undefined,
                 points: {show: false},
                 spanGaps: false
